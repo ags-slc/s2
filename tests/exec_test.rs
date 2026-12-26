@@ -139,3 +139,29 @@ fn test_exec_refuses_unsafe_permissions() {
         .failure()
         .stderr(predicate::str::contains("unsafe permissions"));
 }
+
+#[test]
+fn injection_leaves_the_launching_environment_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("synthetic.env");
+    let key = "S2_TEST_PARENT_BOUNDARY_24DB";
+    let before = std::env::var_os(key);
+    std::fs::write(&path, format!("{key}=fixture\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    // A cooperative target confirms receipt by exit status without printing the value.
+    let out = assert_cmd::cargo::cargo_bin_cmd!("s2")
+        .args(["exec", "--clean-env", "-f"])
+        .arg(&path)
+        .args([
+            "--",
+            "/bin/sh",
+            "-c",
+            r#"test -n "$S2_TEST_PARENT_BOUNDARY_24DB""#,
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(out.stdout.is_empty() && out.stderr.is_empty());
+    assert!(std::env::var_os(key) == before);
+}

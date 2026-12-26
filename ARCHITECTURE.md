@@ -19,7 +19,7 @@
 
 ## Design Principles
 
-1. **Secrets never enter the parent shell** — `s2 exec` uses `execve` to replace the process, not `fork`+`exec`. The parent process ceases to exist.
+1. **Injection preserves the caller’s environment** — `execve` replaces s2’s process image. The original caller remains alive and may capture output.
 2. **Encrypted by default** — `s2 init` creates encrypted files. `set`/`unset` transparently decrypt-modify-re-encrypt.
 3. **Fail secure** — refuses to read files with permissions other than 0600. Values never appear in CLI args, logs, or Debug/Display output.
 4. **Zero residue** — `secrecy::SecretString` and `zeroize` clear secret memory on drop. After `execve`, the original process (and its memory) is gone.
@@ -130,7 +130,7 @@ Parent shell                s2 exec                    Target command
                            ceases to exist)
 ```
 
-Key: `execve` **replaces** the process. There is no parent process holding secrets after exec. This differs from `fork`+`exec` where a parent persists.
+The caller and s2 have separate environments. On successful [`execve`](https://man7.org/linux/man-pages/man2/execve.2.html), the target replaces s2 and retains its PID. The target receives the selected secrets and may pass them to descendants. Inherited streams can carry data back to the caller. On Linux, [access to the initial environment](https://man7.org/linux/man-pages/man5/proc_pid_environ.5.html) depends on OS permissions. Treat the target and all observers with such access as trusted.
 
 ### Memory Safety
 
@@ -294,7 +294,7 @@ Before the rewrite logic, the hook checks if a command would expose secrets. Eva
 
 **Decision:** Use `nix::unistd::execve` to replace the process rather than spawning a child.
 
-**Why:** After execve, the s2 process no longer exists. Secrets are only in the target process's memory. With fork+exec, the parent process would persist with secrets in its address space, visible via `/proc/pid/environ`. Signals also forward correctly since the target IS the process.
+**Why:** The process running s2 becomes the target. No extra wrapper retains a copy of the injected environment while waiting for the target to finish.
 
 **Tradeoff:** s2 can't do post-exec cleanup (destructors don't run). Provider cache must be flushed explicitly before execve.
 

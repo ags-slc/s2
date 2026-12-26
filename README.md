@@ -10,7 +10,7 @@
   '------------------'
 ```
 
-Inject secrets into subprocess environments without ambient shell exposure. Secrets never enter your parent shell, never appear in `env`/`printenv`, and are encrypted at rest with keychain-backed passphrases.
+Inject secrets into subprocess environments without ambient shell exposure. The calling shell keeps its original environment. The target program receives the selected values and must be trusted with them.
 
 ## Install
 
@@ -367,7 +367,7 @@ s2 exec -p aws -- terraform apply
 
 ## CI/CD
 
-s2 works in CI pipelines — secrets are scoped to individual steps, never leaked to the runner environment.
+In CI, scope each injection to a trusted step. Protect its logs, artifacts and subprocesses as well.
 
 ### GitHub Actions
 
@@ -430,7 +430,7 @@ Source values are *discarded* — the resulting file contains only `ssm://` URIs
 - **Scoped injection** — secrets only reach the subprocess, not the entire runner environment
 - **`--clean-env`** — strips runner env pollution, subprocess gets only what it needs
 - **`s2 redact`** — pipe build or deploy logs through s2 to scrub any leaked values
-- **`execve` replacement** — secrets don't persist in `/proc/pid/environ` after the step
+- **`execve` replacement** — no extra s2 wrapper remains after a successful launch
 
 ## AI Agent Integration
 
@@ -538,11 +538,11 @@ Copy `hooks/opencode/s2.ts` to `~/.config/opencode/plugins/s2.ts`. The plugin in
 - AI coding agents see secrets via process environment
 
 **With `s2 exec`:**
-- `env` / `printenv` shows nothing (parent shell has no secrets)
-- `echo $SECRET` prints empty
+- The calling shell retains its previous environment, including any values it already had
 - `cat ~/.secrets` shows ciphertext (encrypted at rest)
 - `s2 list` shows key names only, never values
-- Only the exec'd subprocess receives secrets
+- The target receives the selected values and can pass them on to descendants
+- The target can write to inherited output streams, including pipes captured by the caller. Use a trusted target. `--clean-env` limits inherited variables and still injects the selected secrets.
 
 ### Security layers
 
@@ -550,18 +550,18 @@ Copy `hooks/opencode/s2.ts` to `~/.config/opencode/plugins/s2.ts`. The plugin in
 |--------|-----------|
 | Unattended terminal access | Touch ID required before any secret access (`biometric = true`) |
 | `env`/`printenv` in parent shell | Secrets never loaded into parent — only in exec'd subprocess |
-| stdout/stderr | CLI never prints values; `SecretString` redacts Debug/Display |
+| stdout/stderr | Health parse errors report line numbers and omit input text. Target output is outside this guarantee. |
 | Shell history | `set` reads from stdin, not args; `exec` args are the target command |
 | Files on disk | Encrypted at rest with keychain-backed passphrase (file-based fallback on headless Linux); 0600 enforced |
 | AI agent reads secret files | Hook guard blocks `cat`, `grep`, `base64`, etc. on secret files |
 | AI agent dumps environment | Hook guard blocks bare `env`/`printenv` |
-| `/proc/<pid>/environ` | `execvp` replaces process; `--clean-env` reduces surface |
+| `/proc/<pid>/environ` | On Linux, processes with sufficient permissions can inspect the target’s initial environment. Use OS isolation. |
 | Memory after use | `secrecy`/`zeroize` clear memory on drop |
 | Process listing (`ps`) | Values never in argv |
 
 ### Key design decisions
 
-- **`execve` replaces the process**: After exec, only the child command remains. Secrets never persist in a parent process. Signals forward correctly since the child IS the process.
+- **`execve` replaces the process**: The target takes over s2’s process ID. The calling shell remains a separate process. It can still observe output, exit status and other channels it has permission to access.
 - **Transparent encryption**: When loading files, s2 auto-detects age-encrypted content and decrypts in-memory using the keychain passphrase. No manual decrypt step needed.
 - **0600 enforcement**: s2 refuses to read any file that is group or world readable.
 - **stdin-only for values**: `s2 set` reads from stdin, never from CLI arguments, preventing shell history exposure.
