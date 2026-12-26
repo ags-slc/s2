@@ -109,10 +109,10 @@ pub fn run(
         .collect();
 
     // execve replaces the current process — this does not return on success
-    nix::unistd::execve(&c_program, &c_args, &c_env)
-        .map_err(|e| S2Error::ExecFailed(format!("exec failed: {}", e)))?;
-
-    unreachable!()
+    match nix::unistd::execve(&c_program, &c_args, &c_env) {
+        Ok(never) => match never {},
+        Err(e) => Err(S2Error::ExecFailed(format!("exec failed: {}", e))),
+    }
 }
 
 /// Resolve a program name to an absolute path by searching PATH.
