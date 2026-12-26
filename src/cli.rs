@@ -147,6 +147,10 @@ pub enum Command {
         #[arg(short = 'p', long = "profile")]
         profile: Option<String>,
 
+        /// Require age encryption and successful decryption for every file
+        #[arg(long)]
+        require_encrypted: bool,
+
         /// Output a JSON report per file on stdout (one object per line)
         #[arg(long)]
         json: bool,
