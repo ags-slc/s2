@@ -153,13 +153,12 @@ Each file's report:
 | `provider_unreachable` | provider creds/region/endpoint couldn't be reached | transient — do **not** re-key |
 | `access_denied` | provider reached but IAM denies the path | grant the policy |
 
-The exit code is `0` when every file is healthy, `1` otherwise — but **branch on the JSON,
-not the exit code**. A provider/AWS hiccup fails the process yet leaves
-`stages.decryption == "ok"`, which is what a self-heal should key off:
+Use the reason code for recovery decisions. A failed or skipped stage alone
+does not tell you whether a passphrase is missing. For example, to list only files
+that need a passphrase lookup, use
 
 ```bash
-# Regenerate only on a passphrase/decryption problem, never a provider/AWS hiccup:
-s2 health --json -f .secrets | jq -e '.stages.decryption == "ok"' >/dev/null || regenerate
+s2 health --require-encrypted --json -f .secrets | jq -r 'select(.reason == "passphrase_missing") | .file'
 ```
 
 The provider stage is a reachability + authorization probe (one SSM `GetParametersByPath`

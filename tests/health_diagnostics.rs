@@ -15,13 +15,16 @@ fn malformed_values_do_not_change_parent_visible_diagnostics() {
         fs::write(&path, format!("# fixture\nKEY=\"{synthetic}")).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         cargo_bin_cmd!("s2")
+            .env("XDG_CONFIG_HOME", dir.path())
             .arg("encrypt")
             .arg(&path)
             .assert()
             .success();
         [false, true].map(|json| {
             let mut cmd = cargo_bin_cmd!("s2");
-            cmd.args(["health", "-f"]).arg(&path);
+            cmd.env("XDG_CONFIG_HOME", dir.path())
+                .args(["health", "-f"])
+                .arg(&path);
             if json {
                 cmd.arg("--json");
             }
