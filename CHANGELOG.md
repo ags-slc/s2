@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `s2 health --require-encrypted` rejects plaintext with reason `encryption_required`. Default health checks still accept plaintext.
 
 ### Fixed
-- Health reports omit the contents of malformed lines, which may contain secret values.
+- Parse errors omit malformed input and safely handle long Unicode lines. Health reports include the line number.
 
 ## [1.9.0] - 2026-07-23
 
