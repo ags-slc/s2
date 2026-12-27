@@ -18,7 +18,7 @@ use crate::provider::{self, ProviderRegistry, SecretUri};
 /// every prior stage passed:
 ///
 ///   existence → permissions → decryption (passphrase test for encrypted files;
-///                                          trivially ok for plaintext)
+///                                          plaintext allowed by default)
 ///             → provider (only if the content references `ssm:///` URIs)
 ///
 /// Every outcome is classified into a stable [`Reason`] code (see the enum) rather than
@@ -46,12 +46,13 @@ pub fn run(
     files: Vec<PathBuf>,
     profile: Option<String>,
     json: bool,
+    require_encrypted: bool,
 ) -> Result<(), S2Error> {
     let files = config.resolve_files(&files, &profile)?;
 
     let reports: Vec<HealthReport> = files
         .iter()
-        .map(|path| evaluate(path, config, &profile))
+        .map(|path| evaluate(path, config, &profile, require_encrypted))
         .collect();
 
     if json {
@@ -108,6 +109,7 @@ fn reason_str(reason: Reason) -> &'static str {
         Reason::NotFound => "not_found",
         Reason::BadPermissions => "bad_permissions",
         Reason::Unreadable => "unreadable",
+        Reason::EncryptionRequired => "encryption_required",
         Reason::PassphraseMissing => "passphrase_missing",
         Reason::DecryptionFailed => "decryption_failed",
         Reason::ParseError => "parse_error",
@@ -140,6 +142,7 @@ enum StageState {
 /// Each maps to a remediation lane:
 /// - `healthy` — no action
 /// - `not_found` / `bad_permissions` / `unreadable` — config/deploy problem
+/// - `encryption_required` — encryption required but no age header detected
 /// - `passphrase_missing` — keychain passphrase evicted/churned → re-import / re-key (self-heal)
 /// - `decryption_failed` — wrong passphrase or corrupted ciphertext → restore from backup
 /// - `parse_error` — decrypts but content isn't valid `KEY=value`
@@ -152,6 +155,7 @@ enum Reason {
     NotFound,
     BadPermissions,
     Unreadable,
+    EncryptionRequired,
     PassphraseMissing,
     DecryptionFailed,
     ParseError,
@@ -202,7 +206,12 @@ impl HealthReport {
 
 /// Run the detection-gated chain for one file and produce its report. Never panics on a
 /// bad file: every failure mode is caught and classified.
-fn evaluate(path: &Path, config: &Config, profile: &Option<String>) -> HealthReport {
+fn evaluate(
+    path: &Path,
+    config: &Config,
+    profile: &Option<String>,
+    require_encrypted: bool,
+) -> HealthReport {
     let file = path.display().to_string();
     let mut stages = Stages {
         existence: StageState::Fail,
@@ -252,11 +261,17 @@ fn evaluate(path: &Path, config: &Config, profile: &Option<String>) -> HealthRep
                 return HealthReport::fail(file, Reason::DecryptionFailed, stages, e.to_string());
             }
         }
+    } else if require_encrypted {
+        // Refuse before decoding, parsing or acting on provider references.
+        stages.decryption = StageState::Fail;
+        return HealthReport::fail(
+            file,
+            Reason::EncryptionRequired,
+            stages,
+            "expected an age-encrypted file",
+        );
     } else {
-        // Plaintext (`--no-encrypt`) file: a legitimate state. The content is trivially
-        // accessible (no passphrase needed), so the decryption stage PASSES — health
-        // does not enforce encryption, and a consumer branching on `stages.decryption
-        // == "ok"` must treat plaintext as healthy. Continue to the provider stage.
+        // Default mode accepts readable plaintext and still checks provider references.
         match String::from_utf8(bytes) {
             Ok(c) => {
                 stages.decryption = StageState::Ok;
@@ -269,7 +284,14 @@ fn evaluate(path: &Path, config: &Config, profile: &Option<String>) -> HealthRep
     // ── provider (only if the content references provider URIs) ────────────
     let uris = match collect_provider_uris(&canonical, &content) {
         Ok(u) => u,
-        Err(e) => return HealthReport::fail(file, Reason::ParseError, stages, e.to_string()),
+        Err(e) => {
+            // Parser errors can contain the offending line, including decrypted values.
+            let detail = match e {
+                S2Error::ParseError { line, .. } => format!("invalid entry on line {line}"),
+                _ => "invalid file content".to_string(),
+            };
+            return HealthReport::fail(file, Reason::ParseError, stages, detail);
+        }
     };
     if uris.is_empty() {
         return HealthReport::healthy(file, stages);
@@ -400,6 +422,7 @@ mod tests {
             (Reason::NotFound, "not_found"),
             (Reason::BadPermissions, "bad_permissions"),
             (Reason::Unreadable, "unreadable"),
+            (Reason::EncryptionRequired, "encryption_required"),
             (Reason::PassphraseMissing, "passphrase_missing"),
             (Reason::DecryptionFailed, "decryption_failed"),
             (Reason::ParseError, "parse_error"),

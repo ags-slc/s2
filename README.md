@@ -10,7 +10,7 @@
   '------------------'
 ```
 
-Inject secrets into subprocess environments without ambient shell exposure. Secrets never enter your parent shell, never appear in `env`/`printenv`, and are encrypted at rest with keychain-backed passphrases.
+Inject secrets into subprocess environments without ambient shell exposure. The calling shell keeps its original environment. The target program receives the selected values and must be trusted with them.
 
 ## Install
 
@@ -58,6 +58,9 @@ s2 completions fish > ~/.config/fish/completions/s2.fish
 # Create a secret file (encrypted by default, passphrase stored in keychain)
 s2 init ~/.secrets
 
+# Verify the file is encrypted, can be decrypted and passes all health checks
+s2 health --require-encrypted -f ~/.secrets
+
 # Add secrets (reads values from stdin, never from CLI args)
 # set/unset transparently handle encrypted files
 echo "AKIA..." | s2 set AWS_SECRET_ACCESS_KEY -f ~/.secrets
@@ -104,14 +107,14 @@ kubectl logs pod | s2 redact -f ~/.secrets
 | `s2 encrypt` | Encrypt an existing plaintext file with age |
 | `s2 decrypt` | Decrypt an age-encrypted file |
 | `s2 edit` | Decrypt → $EDITOR → re-encrypt |
-| `s2 health` | Check whether `s2` operations will succeed. Walks a detection-gated chain and classifies the outcome. Human summary on stderr by default; `--json` emits a report per file (JSONL) on stdout for `jq`/branching. Non-destructive, no writes. See [Health checks](#health-checks). |
+| `s2 health` | Check whether `s2` operations will succeed. Add `--require-encrypted` to reject plaintext. Human summary on stderr by default; `--json` emits a report per file (JSONL) on stdout for `jq`/branching. Non-destructive, no writes. See [Health checks](#health-checks). |
 | `s2 redact` | Pipe filter replacing secret values with `[REDACTED]` |
 | `s2 scan` | Scan files for secrets (regex patterns + entropy analysis) |
 | `s2 completions` | Generate shell completion scripts (bash, zsh, fish, powershell) |
 
 ## Health checks
 
-`s2 health -f FILE [-f FILE ...]` verifies that a secret file is actually usable and
+`s2 health [--require-encrypted] -f FILE [-f FILE ...]` verifies that a secret file is actually usable and
 reports *why* it is (or isn't) — not just that it is. Nothing is ever written.
 
 Like `s2 scan`, output is a human-readable summary on **stderr** by default; pass **`--json`**
@@ -123,7 +126,7 @@ It walks a **detection-gated escalation** — each stage runs only if it applies
 prior stage passed:
 
 ```
-existence → permissions → decryption (passphrase test for encrypted files; trivially ok for plaintext)
+existence → permissions → decryption (passphrase test for encrypted files; plaintext accepted by default)
                         → provider   (only if the content references ssm:/// URIs)
 ```
 
@@ -143,29 +146,35 @@ Each file's report:
 | `not_found` | file does not exist | config/deploy problem |
 | `bad_permissions` | file is not `0600` | fix permissions |
 | `unreadable` | I/O fault (perm-denied, broken symlink, non-UTF-8) | config/deploy problem |
+| `encryption_required` | `--require-encrypted` found no age header | verify the input and encrypt it if appropriate |
 | `passphrase_missing` | keychain/file-store passphrase evicted or churned | re-import / re-key |
 | `decryption_failed` | wrong passphrase or corrupted ciphertext | restore from backup |
 | `parse_error` | decrypts but content isn't valid `KEY=value` | fix the file |
 | `provider_unreachable` | provider creds/region/endpoint couldn't be reached | transient — do **not** re-key |
 | `access_denied` | provider reached but IAM denies the path | grant the policy |
 
-The exit code is `0` when every file is healthy, `1` otherwise — but **branch on the JSON,
-not the exit code**. A provider/AWS hiccup fails the process yet leaves
-`stages.decryption == "ok"`, which is what a self-heal should key off:
+Use the reason code for recovery decisions. A failed or skipped stage alone
+does not tell you whether a passphrase is missing. For example, to list only files
+that need a passphrase lookup, use
 
 ```bash
-# Regenerate only on a passphrase/decryption problem, never a provider/AWS hiccup:
-s2 health --json -f .secrets | jq -e '.stages.decryption == "ok"' >/dev/null || regenerate
+s2 health --require-encrypted --json -f .secrets | jq -r 'select(.reason == "passphrase_missing") | .file'
 ```
 
 The provider stage is a reachability + authorization probe (one SSM `GetParametersByPath`
 per referenced prefix, `max_results=1`, `with_decryption=false`): it pulls no secret values
 and writes no cache.
 
-**Plaintext semantics.** A `--no-encrypt` file is a legitimate state: its content is
-trivially accessible, so the decryption stage is reported `ok` (not `skipped`) and the file
-is `healthy` if nothing else is wrong. `s2 health` does **not** enforce encryption, and a
-consumer branching on `stages.decryption == "ok"` treats plaintext as healthy.
+**Encryption policy.** By default a readable plaintext file passes the decryption
+stage and continues to parsing and provider checks. Use `--require-encrypted`
+for an encrypted-only preflight. After file and permission checks, a file without
+an age header fails with `reason: encryption_required`, `decryption: fail` and
+`provider: skipped`. The command never parses that file or probes its providers.
+Check the reason before considering key recovery. A plaintext file has no key to recover.
+
+An age header alone cannot pass. The file must decrypt, parse and pass any required
+provider checks. Both modes report every file and omit offending input lines from
+parse errors.
 
 **Touch ID caveat.** With `biometric = true`, decrypting each encrypted file triggers a
 Touch ID prompt on macOS — so `s2 health` is **not** non-interactive there. On Linux/EKS
@@ -357,7 +366,7 @@ s2 exec -p aws -- terraform apply
 
 ## CI/CD
 
-s2 works in CI pipelines — secrets are scoped to individual steps, never leaked to the runner environment.
+In CI, scope each injection to a trusted step. Protect its logs, artifacts and subprocesses as well.
 
 ### GitHub Actions
 
@@ -420,7 +429,7 @@ Source values are *discarded* — the resulting file contains only `ssm://` URIs
 - **Scoped injection** — secrets only reach the subprocess, not the entire runner environment
 - **`--clean-env`** — strips runner env pollution, subprocess gets only what it needs
 - **`s2 redact`** — pipe build or deploy logs through s2 to scrub any leaked values
-- **`execve` replacement** — secrets don't persist in `/proc/pid/environ` after the step
+- **`execve` replacement** — no extra s2 wrapper remains after a successful launch
 
 ## AI Agent Integration
 
@@ -528,11 +537,11 @@ Copy `hooks/opencode/s2.ts` to `~/.config/opencode/plugins/s2.ts`. The plugin in
 - AI coding agents see secrets via process environment
 
 **With `s2 exec`:**
-- `env` / `printenv` shows nothing (parent shell has no secrets)
-- `echo $SECRET` prints empty
+- The calling shell retains its previous environment, including any values it already had
 - `cat ~/.secrets` shows ciphertext (encrypted at rest)
 - `s2 list` shows key names only, never values
-- Only the exec'd subprocess receives secrets
+- The target receives the selected values and can pass them on to descendants
+- The target can write to inherited output streams, including pipes captured by the caller. Use a trusted target. `--clean-env` limits inherited variables and still injects the selected secrets.
 
 ### Security layers
 
@@ -540,18 +549,18 @@ Copy `hooks/opencode/s2.ts` to `~/.config/opencode/plugins/s2.ts`. The plugin in
 |--------|-----------|
 | Unattended terminal access | Touch ID required before any secret access (`biometric = true`) |
 | `env`/`printenv` in parent shell | Secrets never loaded into parent — only in exec'd subprocess |
-| stdout/stderr | CLI never prints values; `SecretString` redacts Debug/Display |
+| stdout/stderr | Health parse errors report line numbers and omit input text. Target output is outside this guarantee. |
 | Shell history | `set` reads from stdin, not args; `exec` args are the target command |
 | Files on disk | Encrypted at rest with keychain-backed passphrase (file-based fallback on headless Linux); 0600 enforced |
 | AI agent reads secret files | Hook guard blocks `cat`, `grep`, `base64`, etc. on secret files |
 | AI agent dumps environment | Hook guard blocks bare `env`/`printenv` |
-| `/proc/<pid>/environ` | `execvp` replaces process; `--clean-env` reduces surface |
+| `/proc/<pid>/environ` | On Linux, processes with sufficient permissions can inspect the target’s initial environment. Use OS isolation. |
 | Memory after use | `secrecy`/`zeroize` clear memory on drop |
 | Process listing (`ps`) | Values never in argv |
 
 ### Key design decisions
 
-- **`execve` replaces the process**: After exec, only the child command remains. Secrets never persist in a parent process. Signals forward correctly since the child IS the process.
+- **`execve` replaces the process**: The target takes over s2’s process ID. The calling shell remains a separate process. It can still observe output, exit status and other channels it has permission to access.
 - **Transparent encryption**: When loading files, s2 auto-detects age-encrypted content and decrypts in-memory using the keychain passphrase. No manual decrypt step needed.
 - **0600 enforcement**: s2 refuses to read any file that is group or world readable.
 - **stdin-only for values**: `s2 set` reads from stdin, never from CLI arguments, preventing shell history exposure.

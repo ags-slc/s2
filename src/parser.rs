@@ -51,18 +51,12 @@ pub fn parse_file(path: &Path, content: &str) -> Result<Vec<ParsedEntry>, S2Erro
                 return Err(S2Error::ParseError {
                     path: PathBuf::from(path),
                     line: start_line,
+                    // Never copy or truncate input into a diagnostic. It can contain
+                    // decrypted values and a byte boundary can split a UTF-8 character.
                     message: if open_quote(&logical).is_some() {
-                        format!(
-                            "unterminated quote starting at line {}: {}",
-                            start_line,
-                            if logical.len() > 80 {
-                                format!("{}...", &logical[..80])
-                            } else {
-                                logical
-                            }
-                        )
+                        "unterminated quote".into()
                     } else {
-                        format!("invalid format: {}", logical)
+                        "invalid format".into()
                     },
                 });
             }
@@ -376,6 +370,32 @@ mod tests {
         // so we match on the Result directly instead of calling unwrap_err.
         let result = parse_file(Path::new("test"), content);
         assert!(matches!(result, Err(S2Error::ParseError { .. })));
+    }
+
+    #[test]
+    fn parse_errors_only_report_location_and_category() {
+        fn check(input: &str, category: &str) {
+            let text = format!("# comment\n{input}");
+            let Err(S2Error::ParseError { line, message, .. }) =
+                parse_file(Path::new("fixture"), &text)
+            else {
+                panic!("expected a classified error");
+            };
+            assert_eq!(line, 2);
+            assert!(message == category, "parser must omit the offending text");
+        }
+
+        check("not an assignment", "invalid format");
+        check("BAD KEY=synthetic", "invalid format");
+        // Vary UTF-8 width and alignment across the former 80-byte preview boundary.
+        for quote in ['\'', '"'] {
+            for suffix in ["a", "é", "界", "🍎", "\nsecond line", "\\"] {
+                for width in 0..=128 {
+                    let value = format!("KEY={quote}{}{suffix}", "x".repeat(width));
+                    check(&value, "unterminated quote");
+                }
+            }
+        }
     }
 
     #[test]
