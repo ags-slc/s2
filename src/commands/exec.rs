@@ -1,5 +1,10 @@
 use std::ffi::CString;
-use std::path::PathBuf;
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::path::{Path, PathBuf};
+
+use nix::fcntl::{fcntl, FcntlArg, FdFlag, OFlag};
+use nix::unistd::{close, dup2, execve, pipe, write};
+use secrecy::ExposeSecret;
 
 use crate::audit;
 use crate::config::Config;
@@ -7,6 +12,69 @@ use crate::error::S2Error;
 use crate::provider::cache::ProviderCache;
 use crate::provider::ProviderRegistry;
 use crate::store::SecretStore;
+
+/// Prepare stdin before exec. No background writer, partial delivery or
+/// dependence on the child reading promptly. Fail if this pipe cannot fit it.
+fn private_input(value: &[u8]) -> nix::Result<OwnedFd> {
+    let (reader, writer) = pipe()?;
+    for end in [&reader, &writer] {
+        if end.as_raw_fd() <= 2 {
+            return Err(nix::errno::Errno::EBADF);
+        }
+        fcntl(end.as_raw_fd(), FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC))?;
+    }
+    fcntl(writer.as_raw_fd(), FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
+    if write(&writer, value)? != value.len() {
+        return Err(nix::errno::Errno::EIO);
+    }
+    drop(writer);
+    Ok(reader)
+}
+
+/// This branch never constructs an environment from the store or resolves
+/// providers. Only public caller input is used to construct argv.
+pub fn run_stdin(
+    config: &Config,
+    files: &[PathBuf],
+    key: &str,
+    cmd: &[String],
+) -> Result<(), S2Error> {
+    let refused = || S2Error::ExecFailed("stdin delivery refused".into());
+    let [file] = files else { return Err(refused()) };
+    let program = cmd.first().ok_or_else(refused)?;
+    if !Path::new(program).is_absolute() || key.is_empty() {
+        return Err(refused());
+    }
+    let argv = cmd
+        .iter()
+        .map(|arg| CString::new(arg.as_bytes()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| refused())?;
+
+    let mut store = SecretStore::new(None, None);
+    store.load_file(file, config).map_err(|_| refused())?;
+    let entries = store.entries(&[key.to_owned()]);
+    let [(_, entry)] = entries.as_slice() else {
+        return Err(refused());
+    };
+    let value = entry.value.expose_secret();
+    if !(1..=4096).contains(&value.len()) || crate::provider::parse_uri(value).is_some() {
+        return Err(refused());
+    }
+
+    audit::log_access(config, "exec-stdin", "one local key requested");
+    let reader = private_input(value.as_bytes()).map_err(|_| refused())?;
+    drop(store);
+    // dup2 installs the sole inheritable read end at fd 0. Both original
+    // descriptors are gone before the target starts. Preserve the PID.
+    dup2(reader.as_raw_fd(), 0).map_err(|_| refused())?;
+    drop(reader);
+    let envp: [CString; 0] = [];
+    let _ = execve(&argv[0], &argv, &envp);
+    // execve returns only on failure. Do not retry or invoke a shell.
+    let _ = close(0);
+    Err(refused())
+}
 
 /// Load secrets and exec the given command, replacing the current process.
 #[allow(clippy::too_many_arguments)]

@@ -6,7 +6,7 @@ use clap_complete::Shell;
 #[derive(Parser, Debug)]
 #[command(
     name = "s2",
-    about = "Simple Secrets — inject secrets into subprocesses without ambient environment exposure",
+    about = "Simple Secrets — deliver secrets to a trusted program via environment or stdin",
     version
 )]
 pub struct Cli {
@@ -16,7 +16,11 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// Load secrets and exec a command with them in the environment
+    /// Run a trusted command. Default environment injection may be visible to same-user observers.
+    ///
+    /// For a cooperating target, --stdin-key sends one value via a pipe with
+    /// an empty environment. Use public arguments and an absolute executable.
+    /// Consume stdin before starting descendants. The target can disclose its input.
     Exec {
         /// Secret files to load
         #[arg(short = 'f', long = "file", value_name = "FILE")]
@@ -30,7 +34,11 @@ pub enum Command {
         #[arg(short = 'p', long = "profile")]
         profile: Option<String>,
 
-        /// Start with a clean environment (only secrets + minimal vars)
+        /// Pipe a local key (1–4096 bytes, no added newline) to stdin. Requires one -f file.
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["keys", "profile", "dry_run"])]
+        stdin_key: Option<String>,
+
+        /// Filter inherited variables. Environment mode still exposes selected values.
         #[arg(long = "clean-env")]
         clean_env: bool,
 

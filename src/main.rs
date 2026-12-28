@@ -54,13 +54,18 @@ fn main() {
             keys,
             profile,
             clean_env,
+            stdin_key,
             dry_run,
             cmd,
         } => {
-            let (registry, cache) = init_providers(&config, &profile);
-            commands::exec::run(
-                &config, registry, cache, files, keys, profile, clean_env, dry_run, cmd,
-            )
+            if let Some(key) = stdin_key {
+                commands::exec::run_stdin(&config, &files, &key, &cmd)
+            } else {
+                let (registry, cache) = init_providers(&config, &profile);
+                commands::exec::run(
+                    &config, registry, cache, files, keys, profile, clean_env, dry_run, cmd,
+                )
+            }
         }
 
         Command::List { files, profile } => {
