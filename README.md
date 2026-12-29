@@ -72,7 +72,10 @@ s2 migrate ./legacy.env -f ~/.secrets
 # each KEY becomes `ssm:///<prefix>/<KEY>`). Resolves at `s2 exec` time.
 s2 migrate ./legacy.env -f ~/.secrets --ssm /prod/myapp
 
-# Run any command with secrets injected
+# For a trusted program that accepts a token on stdin and an empty environment
+s2 exec -f ~/.secrets --stdin-key DEPLOY_TOKEN -- /opt/app/bin/deploy --token-stdin
+
+# Environment injection can expose values to same-user observers
 s2 exec -f ~/.secrets -- aws s3 ls
 s2 exec -f ~/.secrets -- terraform apply
 s2 exec -f ~/.secrets -- kubectl get pods

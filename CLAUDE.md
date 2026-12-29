@@ -24,7 +24,8 @@ cargo fmt --check                  # format check
 ## Key Conventions
 
 - **Secret values use `secrecy::SecretString`** — never log, print, or expose them. Values are zeroized on drop.
-- **`execve` replaces the process** in `s2 exec` — no parent process persists after exec.
+- **`s2 exec` replaces s2 via `execve`.** The calling shell remains alive. Even with `--clean-env`, environment injection may expose selected values to same-user observers.
+- **`s2 exec --stdin-key NAME`** sends one local value from one explicit `-f` file to a trusted program with an absolute path, public arguments and an empty environment. The program must read to EOF and close stdin before starting descendants. Never fall back to environment delivery. See [stdin delivery](README.md#stdin-delivery).
 - **File permissions are enforced** — s2 refuses to read files that aren't 0600.
 - **stdin-only for secret values** — `s2 set` reads from stdin, never CLI args.
 - **Bulk import via `s2 migrate`** — reads a plaintext `.env`-style file (permissions not enforced on the source; it's treated as throwaway input) and upserts each `KEY=value` into the target secret file. `*` prefix-import keys are skipped. Pass `--ssm <prefix>` to discard source values and rewrite each entry as `KEY=ssm:///<prefix>/<KEY>` (the file becomes a reference file that resolves against AWS SSM at exec time; the plaintext warning is suppressed since on-disk values are URIs, not secrets).
