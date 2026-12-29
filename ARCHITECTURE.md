@@ -30,7 +30,7 @@
 
 ## Data Flow
 
-### Secret Injection (`s2 exec`)
+### Default environment injection (`s2 exec`)
 
 ```
 ┌─────────────┐     ┌──────────────┐     ┌──────────────┐     ┌─────────────┐
@@ -47,6 +47,12 @@
 2. **File loading** (`store.rs`): Reads each file, auto-detects age encryption (magic bytes), decrypts in-memory via keychain passphrase. Parses `KEY=value` format.
 3. **Provider resolution** (`provider/`): If a value is a URI (e.g., `ssm:///path`), resolves it via the provider registry. Results are cached with TTL and offline fallback.
 4. **Process replacement** (`exec.rs`): Builds env vars (inherited + secrets overlay), flushes provider cache (destructors won't run after execve), then calls `nix::unistd::execve`. The s2 process is gone — only the target command remains.
+
+### Stdin delivery (`s2 exec --stdin-key NAME`)
+
+The CLI selects `run_stdin` before provider and cache initialization. It loads one explicit file using the usual permission, decryption and parsing checks. The selected local value must be 1–4096 bytes. Provider references are refused.
+
+Before launch, s2 writes the complete value to a nonblocking pipe writer, closes it and drops the store. It installs the read end on fd 0, closes the duplicate and calls `execve` with an absolute executable path, the caller's public arguments and an empty environment. A short write or other setup failure prevents launch. There is no shell, PATH lookup or fallback to injection.
 
 ### Secret Modification (`s2 set`, `s2 unset`)
 
@@ -69,7 +75,7 @@ src/
 ├── error.rs             S2Error enum (thiserror). All error variants.
 │
 ├── commands/            One file per subcommand.
-│   ├── exec.rs          Secret injection via execve. PATH resolution. Env building.
+│   ├── exec.rs          Environment injection or stdin delivery via execve.
 │   ├── list.rs          List key names + source files (never values).
 │   ├── check.rs         Existence check (exit 0/1).
 │   ├── init.rs          Create new file, encrypted by default.
@@ -117,7 +123,7 @@ Provider and cache initialization is **lazy** — only commands that load secret
 
 ## Security Architecture
 
-### Process Model
+### Process model for default environment injection
 
 ```
 Parent shell                s2 exec                    Target command
@@ -132,11 +138,15 @@ Parent shell                s2 exec                    Target command
 
 The caller and s2 have separate environments. On successful [`execve`](https://man7.org/linux/man-pages/man2/execve.2.html), the target replaces s2 and retains its PID. The target receives the selected secrets and may pass them to descendants. Inherited streams can carry data back to the caller. On Linux, [access to the initial environment](https://man7.org/linux/man-pages/man5/proc_pid_environ.5.html) depends on OS permissions. Treat the target and all observers with such access as trusted.
 
+### Stdin delivery boundary
+
+Environment-aware process views may expose injected values even with `--clean-env`. For a cooperating program, `--stdin-key` keeps the selected bytes out of the arguments and initial environment supplied by s2. The caller must keep its own arguments public. A successful launch does not confirm consumption. The recipient controls its output and must read to EOF and close stdin before spawning descendants, which could otherwise inherit unread data. Other caller-owned descriptors retain their usual behavior across exec.
+
 ### Memory Safety
 
 - All secret values are `secrecy::SecretString` — `Debug` and `Display` are redacted.
 - `zeroize` attribute on structs ensures memory is zeroed on drop.
-- Provider cache is flushed to disk **before** `execve` (since destructors won't run).
+- Environment injection flushes the provider cache before `execve`. Stdin delivery skips the cache.
 
 ### File Security
 
@@ -312,7 +322,7 @@ Before the rewrite logic, the hook checks if a command would expose secrets. Eva
 
 ### ADR-4: Lazy Provider Initialization
 
-**Decision:** `ProviderRegistry` and `ProviderCache` are only constructed for commands that load secrets (exec, list, check, redact).
+**Decision:** Construct `ProviderRegistry` and `ProviderCache` only when provider resolution is needed. The `--stdin-key` path reads local values without initializing either.
 
 **Why:** The `s2 hook` command runs on every Bash invocation in Claude Code. It must be fast (<5ms). Loading the provider cache involves file I/O and potentially age decryption. Lazy init keeps the hook path minimal: config parse + JSON parse + string match.
 

@@ -10,7 +10,7 @@
   '------------------'
 ```
 
-Inject secrets into subprocess environments without ambient shell exposure. The calling shell keeps its original environment. The target program receives the selected values and must be trusted with them.
+Deliver secrets to a trusted program while keeping the calling shell's environment unchanged. Environment injection is the default. For programs that accept credentials on stdin, use [stdin delivery](#stdin-delivery) to keep values out of target arguments and the initial environment.
 
 ## Install
 
@@ -72,7 +72,10 @@ s2 migrate ./legacy.env -f ~/.secrets
 # each KEY becomes `ssm:///<prefix>/<KEY>`). Resolves at `s2 exec` time.
 s2 migrate ./legacy.env -f ~/.secrets --ssm /prod/myapp
 
-# Run any command with secrets injected
+# For a trusted program that accepts a token on stdin and an empty environment
+s2 exec -f ~/.secrets --stdin-key DEPLOY_TOKEN -- /opt/app/bin/deploy --token-stdin
+
+# Environment injection can expose values to same-user observers
 s2 exec -f ~/.secrets -- aws s3 ls
 s2 exec -f ~/.secrets -- terraform apply
 s2 exec -f ~/.secrets -- kubectl get pods
@@ -97,7 +100,7 @@ kubectl logs pod | s2 redact -f ~/.secrets
 
 | Command | Description |
 |---------|-------------|
-| `s2 exec` | Load secrets and exec a command with them in the environment. `--dry-run` previews injected key names without executing. |
+| `s2 exec` | Inject selected environment variables, or use `--stdin-key NAME` for [stdin delivery](#stdin-delivery). `--dry-run` previews environment injection. |
 | `s2 list` | List secret key names and source files (never values) |
 | `s2 check` | Exit 0 if all specified keys exist, exit 1 with missing names |
 | `s2 init` | Create a new secret file (encrypted by default, `--no-encrypt` for plaintext) |
@@ -111,6 +114,23 @@ kubectl logs pod | s2 redact -f ~/.secrets
 | `s2 redact` | Pipe filter replacing secret values with `[REDACTED]` |
 | `s2 scan` | Scan files for secrets (regex patterns + entropy analysis) |
 | `s2 completions` | Generate shell completion scripts (bash, zsh, fish, powershell) |
+
+## Stdin delivery
+
+Use a trusted **noninteractive** program that accepts a value on stdin and runs with an empty environment. For example, if your deploy tool accepts a token on stdin, give s2 its absolute path and public arguments.
+
+```sh
+s2 exec -f ~/.secrets --stdin-key DEPLOY_TOKEN -- /opt/app/bin/deploy --token-stdin
+```
+
+s2 reads one named local value from one explicit `-f` file. Plaintext and age-encrypted stores use the same file permission checks. The target receives the parsed UTF-8 bytes (1 to 4096 bytes), with **no added newline**, then EOF. The pipe replaces the caller's stdin. The argument vector passed to `execve` contains only your target and its public arguments. Its initial environment is empty, including `PATH`, `HOME` and any pre-existing copy of the requested variable.
+
+- Keep values out of the command you type. Shell expansion happens before s2 starts. Use an absolute executable path. s2 does no PATH lookup or shell fallback in this mode.
+- Provider references, `-k`, profiles and `--dry-run` are unsupported here. `--clean-env` is redundant. A missing key, empty or oversized value, failed pipe setup or failed exec stops delivery. There is no retry through environment injection. Audit records contain a fixed attempt label.
+- Consume the pipe and close stdin before launching descendants. Unread input can be inherited. s2 closes the writer and extra read descriptor before exec. Other caller-owned descriptors retain their normal exec behavior. A successful exec cannot guarantee that the program read or protected the bytes.
+- Trust the recipient, its interpreter and its output handling. This mode keeps s2 from copying values into launch arguments and the environment. It provides no protection against malicious target code, privileged inspection or someone who can read the store or the input stream.
+
+With ordinary `s2 exec`, `--clean-env` filters inherited variables and still adds selected secrets. An OS-authorized observer, including another process under your account on some systems, may read that environment. A test with one protected platform executable cannot establish that other programs are protected.
 
 ## Health checks
 
@@ -536,7 +556,7 @@ Copy `hooks/opencode/s2.ts` to `~/.config/opencode/plugins/s2.ts`. The plugin in
 - Every subprocess inherits all secrets automatically
 - AI coding agents see secrets via process environment
 
-**With `s2 exec`:**
+**With default `s2 exec` environment injection**
 - The calling shell retains its previous environment, including any values it already had
 - `cat ~/.secrets` shows ciphertext (encrypted at rest)
 - `s2 list` shows key names only, never values
@@ -556,14 +576,14 @@ Copy `hooks/opencode/s2.ts` to `~/.config/opencode/plugins/s2.ts`. The plugin in
 | AI agent dumps environment | Hook guard blocks bare `env`/`printenv` |
 | `/proc/<pid>/environ` | On Linux, processes with sufficient permissions can inspect the target’s initial environment. Use OS isolation. |
 | Memory after use | `secrecy`/`zeroize` clear memory on drop |
-| Process listing (`ps`) | Values never in argv |
+| Process listing (`ps`) | Environment-aware views may expose injected values to same-user observers. `--stdin-key` sends the value only on stdin. Keep caller-supplied arguments public. |
 
 ### Key design decisions
 
 - **`execve` replaces the process**: The target takes over s2’s process ID. The calling shell remains a separate process. It can still observe output, exit status and other channels it has permission to access.
 - **Transparent encryption**: When loading files, s2 auto-detects age-encrypted content and decrypts in-memory using the keychain passphrase. No manual decrypt step needed.
 - **0600 enforcement**: s2 refuses to read any file that is group or world readable.
-- **stdin-only for values**: `s2 set` reads from stdin, never from CLI arguments, preventing shell history exposure.
+- `s2 set` reads values from stdin. `s2 exec --stdin-key` delivers one value on stdin to a cooperating recipient.
 
 ## File Format
 
@@ -598,4 +618,4 @@ PATTERN='foo$bar'
 | [1Password CLI `op run`](https://developer.1password.com/docs/cli/reference/commands/run/) | Resolves `op://` references, injects into subprocess. | Proprietary, single-backend (1Password). |
 | [Doppler CLI](https://github.com/DopplerHQ/cli) | `doppler run -- cmd` injects from Doppler cloud. | SaaS-only, not local-first. |
 
-**Where s2 differs**: local-first encrypted store + `execve` process replacement (not child spawn) + `secrecy`/`zeroize` memory safety + 0600 enforcement + stream redaction. Most alternatives are either locked to a single backend, require a running server, or don't address the full threat surface (memory, process listing, parent shell leakage).
+s2 combines a local encrypted store, `execve` process replacement, opt-in stdin delivery, 0600 file checks and stream redaction. Environment injection remains visible to observers with sufficient OS permissions.
