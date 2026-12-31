@@ -178,7 +178,8 @@ pub enum Command {
         #[arg(long)]
         no_ignore: bool,
 
-        /// Output as JSON (one finding per line)
+        /// Write one JSON object per line (JSONL) to stdout, one per finding
+        /// or one per regex rule when combined with --list-rules
         #[arg(long)]
         json: bool,
 
@@ -203,7 +204,10 @@ pub enum Command {
         #[arg(long, value_name = "FILE")]
         allowlist: Option<PathBuf>,
 
-        /// List all built-in and custom scan rules, then exit
+        /// List built-in and custom regex rules without scanning.
+        /// Use --list-rules --json for one JSON object per line (JSONL)
+        /// with id (public rule ID), origin (builtin or custom) and
+        /// has_keyword (true if a keyword is configured)
         #[arg(long)]
         list_rules: bool,
     },
