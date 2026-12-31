@@ -980,6 +980,47 @@ fn config_path() -> PathBuf {
 
 // --- Entry point ---
 
+pub fn list_rules_json() -> Result<(), S2Error> {
+    #[derive(serde::Serialize)]
+    struct RuleInfo<'a> {
+        id: &'a str,
+        origin: &'static str,
+        has_keyword: bool,
+    }
+
+    // Config::load treats failed existence checks as a missing config.
+    // Only a missing entry should yield the default inventory.
+    let unavailable = || S2Error::Config("cannot list scan rules".into());
+    let path = config_path();
+    let config = match path.symlink_metadata() {
+        Ok(_) => {
+            let text = std::fs::read_to_string(path).map_err(|_| unavailable())?;
+            toml::from_str(&text).map_err(|_| unavailable())?
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Config::default(),
+        Err(_) => return Err(unavailable()),
+    };
+
+    // Validate every expression before emitting the first row.
+    let rules = build_rules(&config).map_err(|_| unavailable())?;
+    let builtin_count = rules.len() - config.scan.rules.len();
+    let mut out = io::stdout().lock();
+    for (index, rule) in rules.iter().enumerate() {
+        let info = RuleInfo {
+            id: &rule.id,
+            origin: if index < builtin_count {
+                "builtin"
+            } else {
+                "custom"
+            },
+            has_keyword: rule.keyword.is_some(),
+        };
+        serde_json::to_writer(&mut out, &info).map_err(io::Error::other)?;
+        writeln!(out)?;
+    }
+    Ok(())
+}
+
 fn print_rules_summary(rules: &[ScanRule], config: &Config) -> Result<(), S2Error> {
     let custom_count = config.scan.rules.len();
     let builtin_count = rules.len() - custom_count;

@@ -39,7 +39,22 @@ fn init_providers(config: &Config, profile: &Option<String>) -> (ProviderRegistr
 }
 
 fn main() {
-    let cli = Cli::parse();
+    if let Err(e) = run(Cli::parse().command) {
+        eprintln!("s2: {}", e);
+        std::process::exit(1);
+    }
+}
+
+fn run(command: Command) -> Result<(), error::S2Error> {
+    if let Command::Scan {
+        list_rules: true,
+        json: true,
+        ..
+    } = command
+    {
+        return commands::scan::list_rules_json();
+    }
+
     let config = match Config::load() {
         Ok(c) => c,
         Err(e) => {
@@ -48,7 +63,7 @@ fn main() {
         }
     };
 
-    let result = match cli.command {
+    match command {
         Command::Exec {
             files,
             keys,
@@ -141,10 +156,5 @@ fn main() {
         }
 
         Command::Hook { format } => commands::hook::run(&config, &format),
-    };
-
-    if let Err(e) = result {
-        eprintln!("s2: {}", e);
-        std::process::exit(1);
     }
 }

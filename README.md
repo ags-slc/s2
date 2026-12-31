@@ -54,7 +54,14 @@ s2 completions fish > ~/.config/fish/completions/s2.fish
 
 ## Quick Start
 
+To compare scan rules across builds, run `s2 scan --list-rules --json`.
+It writes one JSON object per line (JSONL) to stdout with the rule `id`, its
+`origin` (`builtin` or `custom`) and `has_keyword` (a boolean).
+Rule IDs are public metadata, so keep secrets out of them.
+
 ```bash
+s2 scan --list-rules --json
+
 # Create a secret file (encrypted by default, passphrase stored in keychain)
 s2 init ~/.secrets
 
@@ -112,7 +119,7 @@ kubectl logs pod | s2 redact -f ~/.secrets
 | `s2 edit` | Decrypt → $EDITOR → re-encrypt |
 | `s2 health` | Check whether `s2` operations will succeed. Add `--require-encrypted` to reject plaintext. Human summary on stderr by default; `--json` emits a report per file (JSONL) on stdout for `jq`/branching. Non-destructive, no writes. See [Health checks](#health-checks). |
 | `s2 redact` | Pipe filter replacing secret values with `[REDACTED]` |
-| `s2 scan` | Scan files for secrets (regex patterns + entropy analysis) |
+| `s2 scan` | Scan files for secrets using regex patterns and entropy analysis. Use `--list-rules` for a table or `s2 scan --list-rules --json` for one JSON object per line (JSONL) on stdout without scanning. Fields are `id` (public rule ID), `origin` (`builtin` or `custom`) and `has_keyword` (boolean). See [List Rules](#list-rules). |
 | `s2 completions` | Generate shell completion scripts (bash, zsh, fish, powershell) |
 
 ## Stdin delivery
@@ -236,11 +243,37 @@ skip_dirs = ["custom_vendor", "third_party"]
 
 ### List Rules
 
-See all built-in and custom scan rules:
+Use `s2 scan --list-rules --json` to compare rule IDs in CI. It writes one JSON object per line
+(JSONL) to stdout, one per regex rule. Rule IDs are public metadata and are visible to anyone
+who can read the output. Never put secrets in rule IDs.
 
 ```bash
+# Human-readable table
 s2 scan --list-rules
+
+# Machine-readable inventory
+s2 scan --list-rules --json
 ```
+
+Each UTF-8 line ends with LF and contains exactly three fields.
+
+- `id` is the original rule ID string, with JSON escaping.
+- `origin` is `builtin` for a built-in rule or `custom` for a configured rule.
+- `has_keyword` is a boolean. It is `true` if a keyword is configured and `false` otherwise.
+
+For example, these rows show a built-in rule and a custom rule with a keyword gate.
+
+```jsonl
+{"id":"aws-access-key","origin":"builtin","has_keyword":false}
+{"id":"example","origin":"custom","has_keyword":true}
+```
+
+Built-ins come first, followed by custom rules in configuration order. Duplicate IDs
+are preserved. Entropy detection is separate. The JSON inventory omits patterns,
+descriptions, keyword text, findings, paths and values. Listing skips scans and
+allowlist changes. Success exits 0 with empty stderr. If s2 cannot read or parse
+the configuration or compile a regex, it exits 1 with empty stdout and writes only
+`s2: config error: cannot list scan rules` to stderr.
 
 ### Custom Rules
 
