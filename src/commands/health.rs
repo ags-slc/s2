@@ -11,8 +11,7 @@ use crate::parser;
 use crate::permissions;
 use crate::provider::{self, ProviderRegistry, SecretUri};
 
-/// Health-check secret files and emit one JSON report per file (JSONL) so a machine
-/// consumer (e.g. a CI/deploy secrets preflight) can branch on *why* a file is unhealthy.
+/// Health-check all files and optionally select a JSON view of the results.
 ///
 /// The check is a detection-gated escalation — each stage runs only if it applies and
 /// every prior stage passed:
@@ -24,19 +23,15 @@ use crate::provider::{self, ProviderRegistry, SecretUri};
 /// Every outcome is classified into a stable [`Reason`] code (see the enum) rather than
 /// collapsed into a single exit(1). Nothing is ever written.
 ///
-/// Output mirrors `s2 scan` (see [`crate::commands::scan`]): a human-readable summary on
-/// **stderr** by default, or — with `json` — one compact JSON object per file on
-/// **stdout** (JSONL), so a machine consumer can pipe straight into `jq`. In JSON mode the
-/// `reason`/`stages` are the intended surface; a consumer should branch on those, not the
-/// exit code (a provider/AWS hiccup fails the process yet leaves `stages.decryption ==
-/// "ok"`, which is what a self-heal keys off).
+/// Human output goes to stderr. JSON defaults to one full report per file on stdout.
+/// Use a full report when recovery depends on `reason` and `stages`. A provider
+/// failure can leave `stages.decryption` at `"ok"`.
 ///
 /// Exit code is 0 when every file is healthy, 1 otherwise — a negative *result*, not an
 /// error (health did its job and reported), so it exits directly like `scan`/`check`
 /// rather than routing a non-error through the `S2Error` channel.
 ///
-/// Files are checked in one aggregating pass — every file is reported even if an earlier
-/// one failed, so a preflight surfaces all problems at once.
+/// Files are checked in one pass before any filtering or sorting.
 ///
 /// Note: with `biometric = true`, decrypting each encrypted file triggers a Touch ID
 /// prompt on macOS, so `s2 health` is NOT non-interactive there. On Linux/EKS biometric
@@ -47,28 +42,51 @@ pub fn run(
     profile: Option<String>,
     json: bool,
     require_encrypted: bool,
+    view: crate::cli::HealthView,
 ) -> Result<(), S2Error> {
     let files = config.resolve_files(&files, &profile)?;
 
-    let reports: Vec<HealthReport> = files
+    let mut reports: Vec<HealthReport> = files
         .iter()
         .map(|path| evaluate(path, config, &profile, require_encrypted))
         .collect();
 
-    if json {
-        // Machine-readable: one compact JSON object per line on stdout.
-        for report in &reports {
-            println!(
-                "{}",
-                serde_json::to_string(report).expect("report serializes")
-            );
-        }
+    // The verdict belongs to the whole batch, even when the view hides failures.
+    let unhealthy = reports.iter().filter(|r| r.status == Status::Fail).count();
+    if !json {
+        print_human(&reports, unhealthy);
+    } else if view.counts {
+        let totals =
+            serde_json::json!({"healthy": reports.len() - unhealthy, "unhealthy": unhealthy});
+        super::write_json([totals], false)?;
     } else {
-        // Human-readable: everything on stderr, keeping stdout clean (matches `scan`).
-        print_human(&reports);
+        if let Some(status) = view.status {
+            reports.retain(|r| r.status == status);
+        }
+        if view.sort_by_file {
+            reports.sort_by(|a, b| a.file.cmp(&b.file));
+        }
+        if view.brief {
+            #[derive(Serialize)]
+            struct Brief<'a> {
+                file: &'a str,
+                status: Status,
+                reason: Reason,
+            }
+            super::write_json(
+                reports.iter().map(|r| Brief {
+                    file: &r.file,
+                    status: r.status,
+                    reason: r.reason,
+                }),
+                view.array,
+            )?;
+        } else {
+            super::write_json(&reports, view.array)?;
+        }
     }
 
-    if reports.iter().any(|r| r.status == Status::Fail) {
+    if unhealthy != 0 {
         // A negative result, not an error: output is already emitted, and nothing
         // sensitive is live here (no SecretString, no cache, no temp file), so exit
         // directly with a non-zero code — same as `scan`/`check`. Routing this through
@@ -80,7 +98,7 @@ pub fn run(
 }
 
 /// Human summary to stderr — one line per file plus a tally (mirrors `scan`'s stderr).
-fn print_human(reports: &[HealthReport]) {
+fn print_human(reports: &[HealthReport], unhealthy: usize) {
     for r in reports {
         match r.status {
             Status::Ok => eprintln!("  {}  ok ({})", r.file, reason_str(r.reason)),
@@ -94,7 +112,6 @@ fn print_human(reports: &[HealthReport]) {
             }
         }
     }
-    let unhealthy = reports.iter().filter(|r| r.status == Status::Fail).count();
     if unhealthy == 0 {
         eprintln!("\n{} file(s) healthy", reports.len());
     } else {
@@ -119,9 +136,9 @@ fn reason_str(reason: Reason) -> &'static str {
 }
 
 /// Overall verdict for a file. `ok` iff every applicable stage passed.
-#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(clap::ValueEnum, Serialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
-enum Status {
+pub enum Status {
     Ok,
     Fail,
 }
