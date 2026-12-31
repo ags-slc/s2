@@ -335,6 +335,26 @@ fn test_scan_json_summary_errors() {
 }
 
 #[test]
+fn test_scan_summary_output_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("clean"), "MODE=test\n").unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_s2"))
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path())
+        .current_dir(dir.path())
+        .args(["scan", "--json", "--summary", "clean"])
+        .stdout(writer)
+        .output()
+        .unwrap();
+    let broken = std::io::Error::from_raw_os_error(nix::libc::EPIPE);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr == format!("s2: {broken}\n").as_bytes());
+}
+
+#[test]
 fn test_scan_summary_usage_errors_precede_config() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

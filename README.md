@@ -244,7 +244,8 @@ an existing allowlist.
 For example, a scan that prints `{"active":1,"allowed":2}` exits 1. A clean scan prints
 `{"active":0,"allowed":0}` and exits 0. If configuration, regex compilation
 or scan setup fails, the command exits 1 with empty stdout and only
-`s2: config error: cannot summarize scan` on stderr.
+`s2: config error: cannot summarize scan` on stderr. A failed write exits 1
+with an I/O diagnostic. Discard incomplete output.
 
 `--summary` requires `--json`. Combining it with `--list-rules`, `--learn`,
 `--allow` or `--allow-with-context` is a usage error (exit 2).
