@@ -55,6 +55,16 @@ fn run(command: Command) -> Result<(), error::S2Error> {
         return commands::scan::list_rules_json();
     }
 
+    if matches!(command, Command::Scan { summary: true, .. }) {
+        let unavailable = || error::S2Error::Config("cannot summarize scan".into());
+        let config = commands::scan::load_scan_config().ok_or_else(unavailable)?;
+        // Redact setup details, but preserve output errors such as a closed pipe.
+        return dispatch(command, config).map_err(|err| match err {
+            error::S2Error::Config(_) => unavailable(),
+            other => other,
+        });
+    }
+
     let config = match Config::load() {
         Ok(c) => c,
         Err(e) => {
@@ -63,6 +73,10 @@ fn run(command: Command) -> Result<(), error::S2Error> {
         }
     };
 
+    dispatch(command, config)
+}
+
+fn dispatch(command: Command, config: Config) -> Result<(), error::S2Error> {
     match command {
         Command::Exec {
             files,
@@ -130,6 +144,7 @@ fn run(command: Command) -> Result<(), error::S2Error> {
             staged,
             no_ignore,
             json,
+            summary,
             entropy,
             learn,
             allow,
@@ -142,6 +157,7 @@ fn run(command: Command) -> Result<(), error::S2Error> {
             staged,
             no_ignore,
             json,
+            summary,
             entropy,
             learn,
             allow,

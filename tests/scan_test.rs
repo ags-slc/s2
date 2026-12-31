@@ -259,3 +259,122 @@ pattern = "invalid["
     std::os::unix::fs::symlink("config.toml", &path).unwrap();
     check_error();
 }
+
+#[test]
+fn test_scan_json_summary_counts_occurrences() {
+    use serde_json::{json, Value};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let check = |paths: &[&str], active: u64, allowed: u64| {
+        let output = inventory_command(root)
+            .args(["--json", "--summary", "--allowlist", "exceptions"])
+            .args(paths)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(if active > 0 { 1 } else { 0 }));
+        assert!(output.stderr.is_empty());
+        let row: Value = serde_json::from_slice(&output.stdout).expect("one JSON summary");
+        assert!(row == json!({"active": active, "allowed": allowed}));
+        assert!(output.stdout == format!("{row}\n").as_bytes());
+    };
+
+    std::fs::write(root.join("clean"), "MODE=test\n").unwrap();
+    check(&["clean"], 0, 0);
+
+    let repeated = "AWS_KEY=AKIAIOSFODNN7EXAMPLE\n";
+    std::fs::write(root.join("first"), repeated).unwrap();
+    std::fs::write(root.join("second"), repeated).unwrap();
+    std::fs::write(root.join("third"), "DB_PASSWORD=xK9mL2nP4qR7tY0w\n").unwrap();
+    check(&["first", "second", "third"], 3, 0);
+
+    let finding = inventory_command(root)
+        .args(["--json", "first"])
+        .output()
+        .unwrap();
+    let row: Value = serde_json::from_slice(&finding.stdout).expect("one ordinary finding");
+    let hash = row["hash"].as_str().expect("finding hash");
+    std::fs::write(root.join("exceptions"), hash).unwrap();
+    check(&["first", "second", "third"], 1, 2);
+    check(&["first", "second"], 0, 2);
+    assert!(std::fs::read_to_string(root.join("exceptions")).unwrap() == hash);
+}
+
+#[test]
+fn test_scan_json_summary_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let check = |args: &[&str]| {
+        let output = inventory_command(root)
+            .env("PATH", root)
+            .args(["--summary", "--json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert!(output.stderr == b"s2: config error: cannot summarize scan\n");
+    };
+
+    check(&["--staged"]); // No git in the synthetic PATH.
+    std::fs::create_dir(root.join("s2")).unwrap();
+    let path = root.join("s2/config.toml");
+    std::fs::write(&path, b"broken = \xff").unwrap();
+    check(&[]);
+    std::fs::write(&path, "broken = 'unterminated").unwrap();
+    check(&[]);
+    std::fs::write(
+        &path,
+        "[[scan.rules]]\nid='synthetic'\ndescription='test'\npattern='['\n",
+    )
+    .unwrap();
+    check(&[]);
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink("config.toml", &path).unwrap();
+    check(&[]);
+}
+
+#[test]
+fn test_scan_summary_output_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("clean"), "MODE=test\n").unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_s2"))
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path())
+        .current_dir(dir.path())
+        .args(["scan", "--json", "--summary", "clean"])
+        .stdout(writer)
+        .output()
+        .unwrap();
+    let broken = std::io::Error::from_raw_os_error(nix::libc::EPIPE);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr == format!("s2: {broken}\n").as_bytes());
+}
+
+#[test]
+fn test_scan_summary_usage_errors_precede_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("s2")).unwrap();
+    std::fs::write(root.join("s2/config.toml"), "broken = [").unwrap();
+    for args in [
+        &[][..],
+        &["--json", "--list-rules"],
+        &["--json", "--learn", "input"],
+        &["--json", "--allow", "a1b2c3d4e5f6a7b8"],
+        &["--json", "--allow-with-context", "a1b2c3d4e5f6a7b8"],
+    ] {
+        let output = inventory_command(root)
+            .arg("--summary")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(!output.stderr.is_empty());
+    }
+    assert!(!root.join(".s2allowlist").exists());
+}

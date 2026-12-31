@@ -179,9 +179,19 @@ pub enum Command {
         no_ignore: bool,
 
         /// Write one JSON object per line (JSONL) to stdout, one per finding
-        /// or one per regex rule when combined with --list-rules
+        /// or one per regex rule with --list-rules, or counts with --summary
         #[arg(long)]
         json: bool,
+
+        /// Print one object with active and allowed finding counts to stdout (requires --json).
+        /// Counts include duplicates. Exit 1 for active findings, 0 otherwise.
+        /// Zero findings still produce a row. Setup errors exit 1 with no row.
+        #[arg(
+            long,
+            requires = "json",
+            conflicts_with_all = ["list_rules", "learn", "allow", "allow_with_context"]
+        )]
+        summary: bool,
 
         /// Shannon entropy threshold for medium-confidence detection (default: 4.5)
         #[arg(long, default_value = "4.5")]

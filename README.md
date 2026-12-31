@@ -54,6 +54,10 @@ s2 completions fish > ~/.config/fish/completions/s2.fish
 
 ## Quick Start
 
+For CI, run `s2 scan --json --summary` to count `active` and `allowed` findings.
+It prints one row even when both counts are zero. The scan exits 1 for
+active findings and 0 otherwise. Setup errors exit 1 with no row.
+
 To compare scan rules across builds, run `s2 scan --list-rules --json`.
 It writes one JSON object per line (JSONL) to stdout with the rule `id`, its
 `origin` (`builtin` or `custom`) and `has_keyword` (a boolean).
@@ -119,7 +123,7 @@ kubectl logs pod | s2 redact -f ~/.secrets
 | `s2 edit` | Decrypt → $EDITOR → re-encrypt |
 | `s2 health` | Check whether `s2` operations will succeed. Add `--require-encrypted` to reject plaintext. Human summary on stderr by default; `--json` emits a report per file (JSONL) on stdout for `jq`/branching. Non-destructive, no writes. See [Health checks](#health-checks). |
 | `s2 redact` | Pipe filter replacing secret values with `[REDACTED]` |
-| `s2 scan` | Scan files for secrets using regex patterns and entropy analysis. Use `--list-rules` for a table or `s2 scan --list-rules --json` for one JSON object per line (JSONL) on stdout without scanning. Fields are `id` (public rule ID), `origin` (`builtin` or `custom`) and `has_keyword` (boolean). See [List Rules](#list-rules). |
+| `s2 scan` | Scan files using regex patterns and entropy analysis. Use `s2 scan --json --summary` for just the `active` and `allowed` counts, including zeros. Exit 1 for active findings or 0 otherwise. Setup errors exit 1 with empty stdout. Use `--list-rules` for a table or `s2 scan --list-rules --json` for one JSON object per line (JSONL) on stdout without scanning. Fields are `id` (public rule ID), `origin` (`builtin` or `custom`) and `has_keyword` (boolean). See [List Rules](#list-rules). |
 | `s2 completions` | Generate shell completion scripts (bash, zsh, fish, powershell) |
 
 ## Stdin delivery
@@ -228,7 +232,23 @@ s2 scan . --json
 s2 scan --no-ignore .
 ```
 
-Exit code 1 if secrets are found (blocks commits when used as a hook).
+The scan exits 1 for active findings and 0 otherwise.
+
+Use `s2 scan --json --summary` to keep finding details out of CI logs.
+Each completed scan writes one compact JSON object and a newline to stdout,
+with empty stderr. The `active` count includes every finding outside the
+allowlist. The `allowed` count includes every allowlisted finding. Repeated
+findings count each time, even across files. Use `--allowlist FILE` to read
+an existing allowlist.
+
+For example, a scan that prints `{"active":1,"allowed":2}` exits 1. A clean scan prints
+`{"active":0,"allowed":0}` and exits 0. If configuration, regex compilation
+or scan setup fails, the command exits 1 with empty stdout and only
+`s2: config error: cannot summarize scan` on stderr. A failed write exits 1
+with an I/O diagnostic. Discard incomplete output.
+
+`--summary` requires `--json`. Combining it with `--list-rules`, `--learn`,
+`--allow` or `--allow-with-context` is a usage error (exit 2).
 
 When `--no-ignore` is used, `.gitignore` rules are disabled but vendored/build directories
 (`node_modules`, `target`, `.venv`, `build`, `dist`, etc.) are always skipped. To skip
