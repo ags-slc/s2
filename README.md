@@ -66,11 +66,19 @@ Rule IDs are public metadata, so keep secrets out of them.
 ```bash
 s2 scan --list-rules --json
 
+# Compare custom rule IDs as one sorted array
+s2 scan --list-rules --json --origin custom --sort-by-id --ids-only --array
+s2 scan --list-rules --json --counts
+
 # Create a secret file (encrypted by default, passphrase stored in keychain)
 s2 init ~/.secrets
 
 # Verify the file is encrypted, can be decrypted and passes all health checks
 s2 health --require-encrypted -f ~/.secrets
+
+# Show failures by path or count the full batch
+s2 health --json --status fail --sort-by-file --brief --array -f ~/.secrets
+s2 health --json --counts -f ~/.secrets
 
 # Add secrets (reads values from stdin, never from CLI args)
 # set/unset transparently handle encrypted files
@@ -121,9 +129,10 @@ kubectl logs pod | s2 redact -f ~/.secrets
 | `s2 encrypt` | Encrypt an existing plaintext file with age |
 | `s2 decrypt` | Decrypt an age-encrypted file |
 | `s2 edit` | Decrypt → $EDITOR → re-encrypt |
-| `s2 health` | Check whether `s2` operations will succeed. Add `--require-encrypted` to reject plaintext. Human summary on stderr by default; `--json` emits a report per file (JSONL) on stdout for `jq`/branching. Non-destructive, no writes. See [Health checks](#health-checks). |
+| `s2 health` | Check files without writing. Add `--require-encrypted` to reject plaintext. The default summary goes to stderr. With `--json`, use `--counts` alone or combine `--status`, `--sort-by-file`, `--brief` and `--array`. See [Health checks](#health-checks). |
 | `s2 redact` | Pipe filter replacing secret values with `[REDACTED]` |
-| `s2 scan` | Scan files using regex patterns and entropy analysis. Use `s2 scan --json --summary` for just the `active` and `allowed` counts, including zeros. Exit 1 for active findings or 0 otherwise. Setup errors exit 1 with empty stdout. Use `--list-rules` for a table or `s2 scan --list-rules --json` for one JSON object per line (JSONL) on stdout without scanning. Fields are `id` (public rule ID), `origin` (`builtin` or `custom`) and `has_keyword` (boolean). See [List Rules](#list-rules). |
+| `s2 scan` | Scan files using regex patterns and entropy analysis. Use `s2 scan --json --summary` for just the `active` and `allowed` counts, including zeros. Exit 1 for active findings or 0 otherwise. Setup errors exit 1 with empty stdout. |
+| `s2 scan --list-rules` | List rules without scanning. With `--json`, use `--counts` alone or combine `--origin`, `--sort-by-id`, `--ids-only` and `--array`. See [List Rules](#list-rules). |
 | `s2 completions` | Generate shell completion scripts (bash, zsh, fish, powershell) |
 
 ## Stdin delivery
@@ -148,10 +157,25 @@ With ordinary `s2 exec`, `--clean-env` filters inherited variables and still add
 `s2 health [--require-encrypted] -f FILE [-f FILE ...]` verifies that a secret file is actually usable and
 reports *why* it is (or isn't) — not just that it is. Nothing is ever written.
 
-Like `s2 scan`, output is a human-readable summary on **stderr** by default; pass **`--json`**
-for one JSON object per file (JSONL) on **stdout**, so a machine consumer (e.g. a CI/deploy
-preflight) can pipe straight into `jq`. In both modes the exit code is `0` when every file
-is healthy, `1` otherwise.
+By default, `s2 health` prints a summary on stderr. With `--json` it prints one compact
+object per file on stdout, in input order. Completed checks leave stderr empty.
+**The exit code covers every input**, including reports hidden by a filter. If any
+file fails, even `--status ok` exits 1. All healthy files give exit 0.
+
+| Option with `--json` | Result |
+| --- | --- |
+| `--counts` | One object such as `{"healthy":2,"unhealthy":1}`. Count repeated inputs separately. No paths. |
+| `--status ok` or `--status fail` | Keep matching reports after checking all inputs. |
+| `--sort-by-file` | Sort by the displayed path in ascending case-sensitive order. Keep ties in input order. |
+| `--brief` | Keep only `file`, `status` and `reason`. The path remains visible. |
+| `--array` | Emit one array in place of JSON Lines. No matches produce `[]`, or zero bytes without this flag. |
+
+Use `--counts` alone or combine the other four options in any order. Each object or
+array ends with LF. In these views, invalid configuration, unknown profile during
+file selection or no input selection yields exit 1, empty stdout and only
+`s2: config error: cannot report health` on stderr. A missing file is a report.
+Omitting `--json`, repeating an option, an invalid status or mixing counts with
+another view gives exit 2, empty stdout and a usage diagnostic.
 
 It walks a **detection-gated escalation** — each stage runs only if it applies and every
 prior stage passed:
@@ -161,7 +185,7 @@ existence → permissions → decryption (passphrase test for encrypted files; p
                         → provider   (only if the content references ssm:/// URIs)
 ```
 
-Each file's report:
+A full report for a healthy file looks like this.
 
 ```json
 {"file":"/path/.secrets","status":"ok","reason":"healthy","stages":{"existence":"ok","permissions":"ok","decryption":"ok","provider":"skipped"}}
@@ -204,7 +228,7 @@ an age header fails with `reason: encryption_required`, `decryption: fail` and
 Check the reason before considering key recovery. A plaintext file has no key to recover.
 
 An age header alone cannot pass. The file must decrypt, parse and pass any required
-provider checks. Both modes report every file and omit offending input lines from
+provider checks. All modes check every file and omit offending input lines from
 parse errors.
 
 **Touch ID caveat.** With `biometric = true`, decrypting each encrypted file triggers a
@@ -275,7 +299,7 @@ s2 scan --list-rules
 s2 scan --list-rules --json
 ```
 
-Each UTF-8 line ends with LF and contains exactly three fields.
+By default each compact JSON line has three fields and ends with LF.
 
 - `id` is the original rule ID string, with JSON escaping.
 - `origin` is `builtin` for a built-in rule or `custom` for a configured rule.
@@ -288,7 +312,25 @@ For example, these rows show a built-in rule and a custom rule with a keyword ga
 {"id":"example","origin":"custom","has_keyword":true}
 ```
 
-Built-ins come first, followed by custom rules in configuration order. Duplicate IDs
+With `--list-rules --json`, `--counts` gives one object such as
+`{"builtin":23,"custom":2}`. This counts all regex rules, including duplicates.
+Use `--summary` on a separate scan to count findings.
+
+Alternatively, combine any of the following options in any order.
+
+| Option | Result |
+| --- | --- |
+| `--origin builtin` or `--origin custom` | Select matching rules after validating the whole inventory. |
+| `--sort-by-id` | Sort IDs in ascending case-sensitive order. Preserve the original order for equal IDs. |
+| `--ids-only` | Keep only `id` on each object. Repeated IDs stay separate. |
+| `--array` | Write one compact array followed by LF. No matches produce `[]`, or zero bytes without this flag. |
+
+These views require both `--list-rules` and `--json` and reject `--learn`, `--allow`,
+`--allow-with-context` and `--summary`. Using `--counts` with another view, repeating
+a view option, invalid values or missing prerequisites give exit 2 with empty
+stdout and a usage diagnostic.
+
+By default, built-ins come first, followed by custom rules in configuration order. Duplicate IDs
 are preserved. Entropy detection is separate. The JSON inventory omits patterns,
 descriptions, keyword text, findings, paths and values. Listing skips scans and
 allowlist changes. Success exits 0 with empty stderr. If s2 cannot read or parse

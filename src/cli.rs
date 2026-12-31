@@ -3,6 +3,65 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 
+#[derive(clap::Args, Debug, Default, PartialEq)]
+#[group(multiple = true, requires = "json")]
+pub struct HealthView {
+    /// Only healthy and unhealthy totals for the full batch (requires --json)
+    #[arg(long, conflicts_with_all = ["status", "sort_by_file", "brief", "array"])]
+    pub counts: bool,
+
+    /// Filter reports without changing the full batch exit status
+    #[arg(long, value_enum)]
+    pub status: Option<crate::commands::health::Status>,
+
+    /// Sort reports by displayed file name after checking all inputs
+    #[arg(long)]
+    pub sort_by_file: bool,
+
+    /// Keep only file, status and reason
+    #[arg(long)]
+    pub brief: bool,
+
+    /// Write one JSON array instead of one object per line
+    #[arg(long)]
+    pub array: bool,
+}
+
+#[derive(clap::Args, Debug)]
+#[group(
+    multiple = true,
+    requires_all = ["list_rules", "json"],
+    conflicts_with_all = ["summary", "learn", "allow", "allow_with_context"]
+)]
+pub struct RuleView {
+    /// Only builtin and custom totals for the entire inventory
+    #[arg(long, conflicts_with_all = ["origin", "sort_by_id", "ids_only", "array"])]
+    pub counts: bool,
+
+    /// Filter rules by origin after validating the entire inventory
+    #[arg(long, value_enum)]
+    pub origin: Option<RuleOrigin>,
+
+    /// Sort rule IDs in case-sensitive order, preserving ties
+    #[arg(long)]
+    pub sort_by_id: bool,
+
+    /// Keep only the id field, including duplicate IDs
+    #[arg(long)]
+    pub ids_only: bool,
+
+    /// Write the rule inventory as one JSON array
+    #[arg(long)]
+    pub array: bool,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RuleOrigin {
+    Builtin,
+    Custom,
+}
+
 #[derive(Parser, Debug)]
 #[command(
     name = "s2",
@@ -162,6 +221,9 @@ pub enum Command {
         /// Output a JSON report per file on stdout (one object per line)
         #[arg(long)]
         json: bool,
+
+        #[command(flatten, next_help_heading = "Report options (require --json)")]
+        view: HealthView,
     },
 
     /// Scan files for secrets (pattern matching + entropy analysis)
@@ -220,6 +282,12 @@ pub enum Command {
         /// has_keyword (true if a keyword is configured)
         #[arg(long)]
         list_rules: bool,
+
+        #[command(
+            flatten,
+            next_help_heading = "Inventory options (require --list-rules --json)"
+        )]
+        view: RuleView,
     },
 
     /// AI agent PreToolUse hook (reads JSON from stdin, emits JSON to stdout)

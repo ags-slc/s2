@@ -49,10 +49,21 @@ fn run(command: Command) -> Result<(), error::S2Error> {
     if let Command::Scan {
         list_rules: true,
         json: true,
+        ref view,
         ..
     } = command
     {
-        return commands::scan::list_rules_json();
+        return commands::scan::list_rules_json(view);
+    }
+
+    if matches!(&command, Command::Health { view, .. } if *view != Default::default()) {
+        let unavailable = || error::S2Error::Config("cannot report health".into());
+        let config = Config::load().map_err(|_| unavailable())?;
+        // Only file selection is still setup. A failed stdout write is an I/O error.
+        return dispatch(command, config).map_err(|err| match err {
+            error::S2Error::NoFiles | error::S2Error::ProfileNotFound(_) => unavailable(),
+            other => other,
+        });
     }
 
     if matches!(command, Command::Scan { summary: true, .. }) {
@@ -132,7 +143,8 @@ fn dispatch(command: Command, config: Config) -> Result<(), error::S2Error> {
             profile,
             json,
             require_encrypted,
-        } => commands::health::run(&config, files, profile, json, require_encrypted),
+            view,
+        } => commands::health::run(&config, files, profile, json, require_encrypted, view),
 
         Command::Redact { files, profile } => {
             let (registry, cache) = init_providers(&config, &profile);
@@ -151,6 +163,7 @@ fn dispatch(command: Command, config: Config) -> Result<(), error::S2Error> {
             allow_with_context,
             allowlist,
             list_rules,
+            view: _,
         } => commands::scan::run(
             &config,
             paths,

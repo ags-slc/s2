@@ -991,11 +991,13 @@ pub fn load_scan_config() -> Option<Config> {
     }
 }
 
-pub fn list_rules_json() -> Result<(), S2Error> {
+pub fn list_rules_json(view: &crate::cli::RuleView) -> Result<(), S2Error> {
+    use crate::cli::RuleOrigin;
+
     #[derive(serde::Serialize)]
     struct RuleInfo<'a> {
         id: &'a str,
-        origin: &'static str,
+        origin: RuleOrigin,
         has_keyword: bool,
     }
 
@@ -1004,22 +1006,44 @@ pub fn list_rules_json() -> Result<(), S2Error> {
 
     // Validate every expression before emitting the first row.
     let rules = build_rules(&config).map_err(|_| unavailable())?;
-    let builtin_count = rules.len() - config.scan.rules.len();
-    let mut out = io::stdout().lock();
-    for (index, rule) in rules.iter().enumerate() {
-        let info = RuleInfo {
+    let custom = config.scan.rules.len();
+    let builtin = rules.len() - custom;
+    if view.counts {
+        return super::write_json(
+            [serde_json::json!({"builtin": builtin, "custom": custom})],
+            false,
+        );
+    }
+
+    // Resolve origin by position before sorting. Different rules may share an ID.
+    let mut rows: Vec<_> = rules
+        .iter()
+        .enumerate()
+        .map(|(index, rule)| RuleInfo {
             id: &rule.id,
-            origin: if index < builtin_count {
-                "builtin"
+            origin: if index < builtin {
+                RuleOrigin::Builtin
             } else {
-                "custom"
+                RuleOrigin::Custom
             },
             has_keyword: rule.keyword.is_some(),
-        };
-        serde_json::to_writer(&mut out, &info).map_err(io::Error::other)?;
-        writeln!(out)?;
+        })
+        .collect();
+    if let Some(origin) = view.origin {
+        rows.retain(|r| r.origin == origin);
     }
-    Ok(())
+    if view.sort_by_id {
+        rows.sort_by_key(|r| r.id);
+    }
+    if view.ids_only {
+        #[derive(serde::Serialize)]
+        struct Id<'a> {
+            id: &'a str,
+        }
+        super::write_json(rows.iter().map(|r| Id { id: r.id }), view.array)
+    } else {
+        super::write_json(&rows, view.array)
+    }
 }
 
 fn print_rules_summary(rules: &[ScanRule], config: &Config) -> Result<(), S2Error> {
