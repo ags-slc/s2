@@ -980,6 +980,17 @@ fn config_path() -> PathBuf {
 
 // --- Entry point ---
 
+// Config::load treats failed existence checks as a missing config.
+// For rule inventory and counts, only a missing entry may select defaults.
+pub fn load_scan_config() -> Option<Config> {
+    let path = config_path();
+    match path.symlink_metadata() {
+        Ok(_) => toml::from_str(&std::fs::read_to_string(path).ok()?).ok(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(Config::default()),
+        Err(_) => None,
+    }
+}
+
 pub fn list_rules_json() -> Result<(), S2Error> {
     #[derive(serde::Serialize)]
     struct RuleInfo<'a> {
@@ -988,18 +999,8 @@ pub fn list_rules_json() -> Result<(), S2Error> {
         has_keyword: bool,
     }
 
-    // Config::load treats failed existence checks as a missing config.
-    // Only a missing entry should yield the default inventory.
     let unavailable = || S2Error::Config("cannot list scan rules".into());
-    let path = config_path();
-    let config = match path.symlink_metadata() {
-        Ok(_) => {
-            let text = std::fs::read_to_string(path).map_err(|_| unavailable())?;
-            toml::from_str(&text).map_err(|_| unavailable())?
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Config::default(),
-        Err(_) => return Err(unavailable()),
-    };
+    let config = load_scan_config().ok_or_else(unavailable)?;
 
     // Validate every expression before emitting the first row.
     let rules = build_rules(&config).map_err(|_| unavailable())?;
@@ -1052,6 +1053,7 @@ pub fn run(
     staged: bool,
     no_ignore: bool,
     json: bool,
+    summary: bool,
     entropy_threshold: f64,
     learn: Option<PathBuf>,
     allow: Vec<String>,
@@ -1112,7 +1114,11 @@ pub fn run(
         return add_to_allowlist_with_context(&allow_with_context, &all_findings, &allowlist_path);
     }
 
-    if json {
+    let active_count = all_findings.len() - allowed_count;
+    if summary {
+        let counts = serde_json::json!({"active": active_count, "allowed": allowed_count});
+        writeln!(io::stdout().lock(), "{counts}")?;
+    } else if json {
         for finding in &all_findings {
             println!("{}", serde_json::to_string(finding).unwrap());
         }
@@ -1169,7 +1175,6 @@ pub fn run(
         }
     }
 
-    let active_count = all_findings.iter().filter(|f| !f.allowed).count();
     if active_count == 0 {
         Ok(())
     } else {
