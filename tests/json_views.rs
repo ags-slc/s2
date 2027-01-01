@@ -816,3 +816,91 @@ fn health_reason_successful_batch() {
         .json(&[&args[..], &["parse_error"]].concat(), 0)
         .is_empty());
 }
+
+#[test]
+fn health_unique_files_keeps_first_of_nonadjacent_repeats() {
+    let f = Fixture::health();
+    let view = ["--files-only", "--unique-files"];
+    let files = ["-f", "z.env", "-f", "A.env", "-f", "./z.env", "-f", "z.env"];
+    let rows = f.json(&[HEALTH, &view, &files].concat(), 0);
+    let path = |file: &str| json!({"file":file});
+    assert!(rows == [path("z.env"), path("A.env"), path("./z.env")]);
+}
+
+#[test]
+fn health_unique_files_sorts_exact_names_in_an_array() {
+    let f = Fixture::health();
+    let files = ["-f", "missing", "-f", "Missing", "-f", "missing"];
+    let view = [
+        "--files-only",
+        "--unique-files",
+        "--reason",
+        "not_found",
+        "--sort-by-file",
+        "--array",
+    ];
+    let rows = f.json(&[HEALTH, &view, &files].concat(), 1);
+    assert!(rows == [json!({"file":"Missing"}), json!({"file":"missing"})]);
+}
+
+#[test]
+fn health_unique_files_keeps_hidden_failures_in_the_verdict() {
+    let f = Fixture::health();
+    let view = ["--files-only", "--unique-files", "--status", "ok"];
+    let rows = f.json(&[HEALTH, &view, BATCH].concat(), 1);
+    assert!(rows == [json!({"file":"z.env"}), json!({"file":"A.env"})]);
+    let empty = [HEALTH, &view, &["--reason", "not_found"], BATCH].concat();
+    assert!(f.json(&empty, 1).is_empty());
+    assert!(f
+        .json(&[empty.as_slice(), &["--array"]].concat(), 1)
+        .is_empty());
+}
+
+#[test]
+fn health_unique_files_usage() {
+    let f = Fixture::health();
+    f.usage(&["health", "--unique-files"]);
+    f.usage(&["health", "--files-only", "--unique-files"]);
+    f.usage(&["health", "--json", "--unique-files"]);
+    f.usage(&[HEALTH, &["--files-only", "--unique-files=true"], BATCH].concat());
+    for conflict in ["--unique-files", "--brief", "--counts", "--reason-counts"] {
+        f.usage(&[HEALTH, &["--files-only", "--unique-files", conflict], BATCH].concat());
+    }
+}
+
+#[test]
+fn health_unique_files_is_off_by_default() {
+    let f = Fixture::health();
+    let view = ["--files-only", "--reason", "not_found"];
+    let files = ["-f", "missing.env", "-f", "missing.env"];
+    let args = [HEALTH, &view, &files].concat();
+    let missing = json!({"file":"missing.env"});
+    assert!(f.json(&args, 1) == [missing.clone(), missing.clone()]);
+    assert!(f.json(&[args.as_slice(), &["--unique-files"]].concat(), 1) == [missing]);
+}
+
+#[test]
+fn health_unique_files_filters_profile_checks_by_reason() {
+    let f = Fixture::health();
+    f.file(
+        "s2/config.toml",
+        "[profiles.ci]\nfiles = ['z.env', 'missing', 'A.env', 'z.env']\n",
+    );
+    let view = [
+        "--files-only",
+        "--unique-files",
+        "--require-encrypted",
+        "--reason",
+        "encryption_required",
+        "--status",
+        "fail",
+    ];
+    let rows = f.json(&[HEALTH, &view, &["-p", "ci"]].concat(), 1);
+    assert!(rows == [json!({"file":"z.env"}), json!({"file":"A.env"})]);
+    let out = f.run(&[HEALTH, &view, &["-p", "absent"]].concat());
+    assert!(
+        out.status.code() == Some(1)
+            && out.stdout.is_empty()
+            && out.stderr == b"s2: config error: cannot report health\n"
+    );
+}

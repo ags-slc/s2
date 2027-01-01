@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use secrecy::ExposeSecret;
@@ -81,10 +81,13 @@ pub fn run(
             struct FileOnly<'a> {
                 file: &'a str,
             }
-            super::write_json(
-                reports.iter().map(|r| FileOnly { file: &r.file }),
-                view.array,
-            )?;
+            // The stable sort preserves the first match among equal names.
+            let mut seen = HashSet::new();
+            let files = reports
+                .iter()
+                .map(|r| FileOnly { file: &r.file })
+                .filter(|r| !view.unique_files || seen.insert(r.file));
+            super::write_json(files, view.array)?;
         } else if view.brief {
             #[derive(Serialize)]
             struct Brief<'a> {
