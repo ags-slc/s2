@@ -70,6 +70,16 @@ If `missing.env` is absent, s2 checks it twice. The result is one row
 s2 health --json --files-only --unique-files --reason not_found -f missing.env -f missing.env
 ```
 
+To queue at most two distinct paths in CI, run
+
+```bash
+s2 health --json --files-only --limit 2 --unique-files -f z.env -f z.env -f a.env -f b.env
+```
+
+s2 checks all four inputs. The second `z.env` uses no extra slot, so the two rows
+are `{"file":"z.env"}` and `{"file":"a.env"}` in that order. Missing files give
+exit 1, even if only `b.env` is missing.
+
 For CI, run `s2 scan --json --summary` to count `active` and `allowed` findings.
 It prints one row even when both counts are zero. The scan exits 1 for
 active findings and 0 otherwise. Setup errors exit 1 with no row.
@@ -155,7 +165,7 @@ kubectl logs pod | s2 redact -f ~/.secrets
 | `s2 encrypt` | Encrypt an existing plaintext file with age |
 | `s2 decrypt` | Decrypt an age-encrypted file |
 | `s2 edit` | Decrypt → $EDITOR → re-encrypt |
-| `s2 health` | Check files without writing. Add `--require-encrypted` to reject plaintext. The default summary goes to stderr. With `--json`, choose `--counts` or `--reason-counts` alone, or select reports with `--status`, `--sort-by-file`, `--brief` or `--files-only`, and `--array`. Use `--json --files-only --reason not_found` to list missing paths. Use `--json --files-only --unique-files` to list each matching file name once. See [Health checks](#health-checks). |
+| `s2 health` | Check files without writing. Add `--require-encrypted` to reject plaintext. The default summary goes to stderr. With `--json`, choose `--counts` or `--reason-counts` alone, or select reports with `--status`, `--sort-by-file`, `--brief` or `--files-only`, and `--array`. Use `--json --files-only --reason not_found` to list missing paths. Use `--json --files-only --unique-files` to list each matching file name once. Use `--json --files-only --limit N` for at most N matching rows. See [Health checks](#health-checks). |
 | `s2 redact` | Pipe filter replacing secret values with `[REDACTED]` |
 | `s2 scan` | Scan files using regex patterns and entropy analysis. Use `s2 scan --json --summary` for just the `active` and `allowed` counts, including zeros. Exit 1 for active findings or 0 otherwise. Setup errors exit 1 with empty stdout. |
 | `s2 scan --list-rules` | List rules without scanning. With `--json`, use `--counts` alone or combine `--id-prefix PREFIX`, `--origin`, `--keyword-gate`, `--duplicates-only`, `--sort-by-id`, `--limit N`, `--ids-only` and `--array`. See [List Rules](#list-rules). |
@@ -198,6 +208,7 @@ file fails, even `--status ok` exits 1. All healthy files give exit 0.
 | `--brief` | Keep only `file`, `status` and `reason`. The path remains visible. |
 | `--files-only` | Keep only the path, for example `{"file":"example.env"}`. A path alone does not indicate success. |
 | `--unique-files` | Requires `--json --files-only`. Keep the first matching row for each exact displayed file name. |
+| `--limit N` | Requires `--json --files-only`. Keep the first N rows after filtering, sorting and optional duplicate removal. |
 | `--array` | Emit one array in place of JSON Lines. No matches produce `[]`, or zero bytes without this flag. |
 
 Use either count view alone. Both conflict with each other and with all
@@ -211,6 +222,14 @@ and `--status` filters before keeping the first occurrence of each displayed
 name in input order. Case and spelling matter, so `app.env`, `App.env` and
 `./app.env` stay distinct even if they refer to the same file. Add
 `--sort-by-file` for sorted output. Every check still counts toward the exit code.
+
+Use `s2 health --json --files-only --limit N` or `--limit=N` to cap the output.
+After `--status` and `--reason` filtering, s2 preserves input order unless you
+request `--sort-by-file`. Each repeat takes a slot unless `--unique-files`
+removes it before the limit. Omit the limit to keep every selected row.
+Use one or more ASCII decimal digits that fit the platform's `usize`. Leading
+zeros are allowed. With `--limit 0`, s2 still checks every input and returns
+exit 1 for any failure. It emits zero bytes or, with `--array`, `[]` and LF.
 
 For example, `s2 health --json --files-only --reason not_found -f missing.env`
 lists only missing files. If you also specify `--status`, each file must match

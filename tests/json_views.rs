@@ -904,3 +904,85 @@ fn health_unique_files_filters_profile_checks_by_reason() {
             && out.stderr == b"s2: config error: cannot report health\n"
     );
 }
+
+#[test]
+fn health_limit_follows_filters_sort_and_unique_files() {
+    let f = Fixture::health();
+    // A.env fails the encryption policy, so only the missing paths match.
+    let files = [
+        "-f", "A.env", "-f", "z", "-f", "z", "-f", "b", "-f", "a", "-f", "a",
+    ];
+    let view = [
+        "--files-only",
+        "--limit",
+        "002",
+        "--require-encrypted",
+        "--status",
+        "fail",
+        "--reason",
+        "not_found",
+    ];
+    let args = [HEALTH, &view, &files].concat();
+    let path = |file: &str| json!({"file":file});
+    assert!(f.json(&args, 1) == [path("z"), path("z")]);
+    let unique = [args.as_slice(), &["--unique-files"]].concat();
+    assert!(f.json(&unique, 1) == [path("z"), path("b")]);
+    let sorted = [unique.as_slice(), &["--sort-by-file", "--array"]].concat();
+    assert!(f.json(&sorted, 1) == [path("a"), path("b")]);
+}
+
+#[test]
+fn health_limit_keeps_failures_beyond_the_last_row() {
+    let f = Fixture::health();
+    let args = [HEALTH, &["--files-only", "--limit=1", "-f", "z.env"]].concat();
+    let expected = [json!({"file":"z.env"})];
+    assert!(f.json(&args, 0) == expected);
+    let batch = [args.as_slice(), &["-f", "missing"]].concat();
+    assert!(f.json(&batch, 1) == expected);
+    let empty = ["--status", "ok", "--reason", "not_found"];
+    assert!(f.json(&[batch.as_slice(), &empty].concat(), 1).is_empty());
+}
+
+#[test]
+fn health_limit_zero_preserves_framing_and_setup_errors() {
+    let f = Fixture::health();
+    let view = ["--files-only", "--limit", "0"];
+    assert!(f.json(&[HEALTH, &view, BATCH].concat(), 1).is_empty());
+    assert!(f
+        .json(&[HEALTH, &view, &["--array"], BATCH].concat(), 1)
+        .is_empty());
+    let out = f.run(&[HEALTH, &view, &["-p", "absent"]].concat());
+    assert!(
+        out.status.code() == Some(1)
+            && out.stdout.is_empty()
+            && out.stderr == b"s2: config error: cannot report health\n"
+    );
+}
+
+#[test]
+fn health_limit_usage() {
+    let f = Fixture::health();
+    f.usage(&["health", "--limit", "1"]);
+    f.usage(&["health", "--files-only", "--limit", "1"]);
+    f.usage(&["health", "--json", "--limit", "1"]);
+    let args = ["health", "--json", "--files-only", "--limit"];
+    f.usage(&args);
+    let overflow = format!("{}0", usize::MAX);
+    for bad in ["", "-1", "+1", " 1", "1 ", "1.0", "1x", "１", &overflow] {
+        f.usage(&[&args[..], &[bad]].concat());
+    }
+    for conflict in ["--brief", "--counts", "--reason-counts", "--limit=2"] {
+        f.usage(&[&args[..], &["1", conflict]].concat());
+    }
+}
+
+#[test]
+fn health_limit_omitted_or_maximum_keeps_every_row() {
+    let f = Fixture::health();
+    let args = [HEALTH, &["--files-only"], BATCH].concat();
+    let path = |file: &str| json!({"file":file});
+    let expected = [path("z.env"), path("missing"), path("A.env"), path("z.env")];
+    assert!(f.json(&args, 1) == expected);
+    let max = usize::MAX.to_string();
+    assert!(f.json(&[args.as_slice(), &["--limit", &max]].concat(), 1) == expected);
+}
