@@ -70,6 +70,9 @@ pub fn run(
         if let Some(status) = view.status {
             reports.retain(|r| r.status == status);
         }
+        if let Some(reason) = view.reason {
+            reports.retain(|r| r.reason == reason);
+        }
         if view.sort_by_file {
             reports.sort_by(|a, b| a.file.cmp(&b.file));
         }
@@ -181,9 +184,10 @@ enum StageState {
 /// - `parse_error` — decrypts but content isn't valid `KEY=value`
 /// - `provider_unreachable` — creds/region/endpoint couldn't be reached → transient; do NOT re-key
 /// - `access_denied` — provider reached but IAM denies the path → grant the policy
-#[derive(Serialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(clap::ValueEnum, Serialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[value(rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
-enum Reason {
+pub enum Reason {
     Healthy,
     NotFound,
     BadPermissions,

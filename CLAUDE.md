@@ -23,6 +23,7 @@ cargo fmt --check                  # format check
 
 ## Key Conventions
 
+- **Health reason filter** — `s2 health --json --files-only --reason not_found` lists missing paths. Require both flags for `--reason CODE`. Match one exact, case-sensitive snake_case reason and any `--status` filter before sorting. Preserve duplicates and the full batch exit code even for an empty list.
 - **Health views** require `s2 health --json`. Check every input including repeats before filtering. Any failure gives exit 1 even with `--status ok`. Combine `--status ok` or `--status fail` with `--sort-by-file`, optional `--brief` (file, status and reason) or `--files-only` (file alone), and `--array`. The two projections conflict.
 - **Health counts** use `s2 health --json --counts` for healthy and unhealthy totals or `--reason-counts` for positive counts keyed by observed reasons including healthy. Use either alone. Neither includes paths. All health views keep the fixed setup error `s2: config error: cannot report health` on stderr with exit 1 and empty stdout.
 - **Rule views** require `s2 scan --list-rules --json`. Validate the full inventory first. Intersect `--origin builtin` or `--origin custom`, a nonempty case-sensitive literal `--id-prefix PREFIX` and `--keyword-gate present` or `--keyword-gate absent`. Preserve prefix whitespace and Unicode. Never print keyword text.

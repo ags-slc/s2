@@ -54,6 +54,14 @@ s2 completions fish > ~/.config/fish/completions/s2.fish
 
 ## Quick Start
 
+To list missing files in CI, run the following check. A missing file produces
+`{"file":"missing.env"}` and exit 1. An empty list can still mean exit 1 if a
+file fails for a different reason.
+
+```bash
+s2 health --json --files-only --reason not_found -f missing.env
+```
+
 For CI, run `s2 scan --json --summary` to count `active` and `allowed` findings.
 It prints one row even when both counts are zero. The scan exits 1 for
 active findings and 0 otherwise. Setup errors exit 1 with no row.
@@ -139,7 +147,7 @@ kubectl logs pod | s2 redact -f ~/.secrets
 | `s2 encrypt` | Encrypt an existing plaintext file with age |
 | `s2 decrypt` | Decrypt an age-encrypted file |
 | `s2 edit` | Decrypt → $EDITOR → re-encrypt |
-| `s2 health` | Check files without writing. Add `--require-encrypted` to reject plaintext. The default summary goes to stderr. With `--json`, choose `--counts` or `--reason-counts` alone, or select reports with `--status`, `--sort-by-file`, `--brief` or `--files-only`, and `--array`. See [Health checks](#health-checks). |
+| `s2 health` | Check files without writing. Add `--require-encrypted` to reject plaintext. The default summary goes to stderr. With `--json`, choose `--counts` or `--reason-counts` alone, or select reports with `--status`, `--sort-by-file`, `--brief` or `--files-only`, and `--array`. Use `--json --files-only --reason not_found` to list missing paths. See [Health checks](#health-checks). |
 | `s2 redact` | Pipe filter replacing secret values with `[REDACTED]` |
 | `s2 scan` | Scan files using regex patterns and entropy analysis. Use `s2 scan --json --summary` for just the `active` and `allowed` counts, including zeros. Exit 1 for active findings or 0 otherwise. Setup errors exit 1 with empty stdout. |
 | `s2 scan --list-rules` | List rules without scanning. With `--json`, use `--counts` alone or combine `--id-prefix PREFIX`, `--origin`, `--keyword-gate`, `--duplicates-only`, `--sort-by-id`, `--limit N`, `--ids-only` and `--array`. See [List Rules](#list-rules). |
@@ -177,6 +185,7 @@ file fails, even `--status ok` exits 1. All healthy files give exit 0.
 | `--counts` | One object such as `{"healthy":2,"unhealthy":1}`. Count repeated inputs separately. No paths. |
 | `--reason-counts` | One object mapping each observed reason (including `healthy`) to its positive count. No paths, details, totals or zero buckets. |
 | `--status ok` or `--status fail` | Keep matching reports after checking all inputs. |
+| `--reason CODE` | Requires `--json --files-only`. Use one exact, case-sensitive reason from the table below. |
 | `--sort-by-file` | Sort by the displayed path in ascending case-sensitive order. Keep ties in input order. |
 | `--brief` | Keep only `file`, `status` and `reason`. The path remains visible. |
 | `--files-only` | Keep only the path, for example `{"file":"example.env"}`. A path alone does not indicate success. |
@@ -186,6 +195,11 @@ Use either count view alone. Both conflict with each other and with all
 other report options. For individual reports, filter and sort first, then
 optionally select **one** of `--brief` and `--files-only`. Both support
 `--array`. Repeated file arguments produce repeated checks.
+
+For example, `s2 health --json --files-only --reason not_found -f missing.env`
+lists only missing files. If you also specify `--status`, each file must match
+both filters before sorting. Combining `--reason not_found` with `--status ok`
+always gives an empty list, yet any failed check still causes exit 1.
 
 ```bash
 s2 health --json --files-only --status fail --array -f example.env -f missing.env
@@ -200,8 +214,8 @@ array ends with LF. Profiles and `--require-encrypted` still apply.
 In these views, invalid configuration, unknown profile during
 file selection or no input selection yields exit 1, empty stdout and only
 `s2: config error: cannot report health` on stderr. A missing file is a report.
-Omitting `--json` for a view, repeating a view option, an invalid status or
-conflicting views give exit 2, empty stdout and a usage diagnostic on stderr.
+Missing required flags, repeated view options, an invalid status or reason,
+and conflicting views give exit 2, empty stdout and a usage diagnostic on stderr.
 Failed output writes produce an I/O error.
 
 It walks a **detection-gated escalation** — each stage runs only if it applies and every
@@ -240,7 +254,7 @@ does not tell you whether a passphrase is missing. For example, to list only fil
 that need a passphrase lookup, use
 
 ```bash
-s2 health --require-encrypted --json -f .secrets | jq -r 'select(.reason == "passphrase_missing") | .file'
+s2 health --require-encrypted --json --files-only --reason passphrase_missing -f .secrets
 ```
 
 The provider stage is a reachability + authorization probe (one SSM `GetParametersByPath`
