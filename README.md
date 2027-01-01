@@ -69,6 +69,9 @@ s2 scan --list-rules --json
 # Compare just the GitHub rule family across builds
 s2 scan --list-rules --json --id-prefix github-
 
+# Preview up to three repeated rows among rules with keyword gates
+s2 scan --list-rules --json --keyword-gate present --duplicates-only --sort-by-id --limit 3
+
 # Compare custom rule IDs as one sorted array
 s2 scan --list-rules --json --origin custom --sort-by-id --ids-only --array
 s2 scan --list-rules --json --counts
@@ -82,6 +85,10 @@ s2 health --require-encrypted -f ~/.secrets
 # Show failures by path or count the full batch
 s2 health --json --status fail --sort-by-file --brief --array -f ~/.secrets
 s2 health --json --counts -f ~/.secrets
+
+# A healthy file produces no failed paths and one healthy result
+s2 health --json --files-only --status fail -f ~/.secrets
+s2 health --json --reason-counts -f ~/.secrets
 
 # Add secrets (reads values from stdin, never from CLI args)
 # set/unset transparently handle encrypted files
@@ -132,10 +139,10 @@ kubectl logs pod | s2 redact -f ~/.secrets
 | `s2 encrypt` | Encrypt an existing plaintext file with age |
 | `s2 decrypt` | Decrypt an age-encrypted file |
 | `s2 edit` | Decrypt → $EDITOR → re-encrypt |
-| `s2 health` | Check files without writing. Add `--require-encrypted` to reject plaintext. The default summary goes to stderr. With `--json`, use `--counts` alone or combine `--status`, `--sort-by-file`, `--brief` and `--array`. See [Health checks](#health-checks). |
+| `s2 health` | Check files without writing. Add `--require-encrypted` to reject plaintext. The default summary goes to stderr. With `--json`, choose `--counts` or `--reason-counts` alone, or select reports with `--status`, `--sort-by-file`, `--brief` or `--files-only`, and `--array`. See [Health checks](#health-checks). |
 | `s2 redact` | Pipe filter replacing secret values with `[REDACTED]` |
 | `s2 scan` | Scan files using regex patterns and entropy analysis. Use `s2 scan --json --summary` for just the `active` and `allowed` counts, including zeros. Exit 1 for active findings or 0 otherwise. Setup errors exit 1 with empty stdout. |
-| `s2 scan --list-rules` | List rules without scanning. With `--json`, use `--counts` alone or combine `--id-prefix PREFIX`, `--origin`, `--sort-by-id`, `--ids-only` and `--array`. See [List Rules](#list-rules). |
+| `s2 scan --list-rules` | List rules without scanning. With `--json`, use `--counts` alone or combine `--id-prefix PREFIX`, `--origin`, `--keyword-gate`, `--duplicates-only`, `--sort-by-id`, `--limit N`, `--ids-only` and `--array`. See [List Rules](#list-rules). |
 | `s2 completions` | Generate shell completion scripts (bash, zsh, fish, powershell) |
 
 ## Stdin delivery
@@ -168,17 +175,34 @@ file fails, even `--status ok` exits 1. All healthy files give exit 0.
 | Option with `--json` | Result |
 | --- | --- |
 | `--counts` | One object such as `{"healthy":2,"unhealthy":1}`. Count repeated inputs separately. No paths. |
+| `--reason-counts` | One object mapping each observed reason (including `healthy`) to its positive count. No paths, details, totals or zero buckets. |
 | `--status ok` or `--status fail` | Keep matching reports after checking all inputs. |
 | `--sort-by-file` | Sort by the displayed path in ascending case-sensitive order. Keep ties in input order. |
 | `--brief` | Keep only `file`, `status` and `reason`. The path remains visible. |
+| `--files-only` | Keep only the path, for example `{"file":"example.env"}`. A path alone does not indicate success. |
 | `--array` | Emit one array in place of JSON Lines. No matches produce `[]`, or zero bytes without this flag. |
 
-Use `--counts` alone or combine the other four options in any order. Each object or
-array ends with LF. In these views, invalid configuration, unknown profile during
+Use either count view alone. Both conflict with each other and with all
+other report options. For individual reports, filter and sort first, then
+optionally select **one** of `--brief` and `--files-only`. Both support
+`--array`. Repeated file arguments produce repeated checks.
+
+```bash
+s2 health --json --files-only --status fail --array -f example.env -f missing.env
+s2 health --json --reason-counts -f example.env -f missing.env -f example.env
+```
+
+If `example.env` is healthy and `missing.env` is absent, these commands
+emit `[{"file":"missing.env"}]` and `{"healthy":2,"not_found":1}` respectively.
+Key order is immaterial. Both exit 1 with empty stderr. Each object or
+array ends with LF. Profiles and `--require-encrypted` still apply.
+
+In these views, invalid configuration, unknown profile during
 file selection or no input selection yields exit 1, empty stdout and only
 `s2: config error: cannot report health` on stderr. A missing file is a report.
-Omitting `--json`, repeating an option, an invalid status or mixing counts with
-another view gives exit 2, empty stdout and a usage diagnostic.
+Omitting `--json` for a view, repeating a view option, an invalid status or
+conflicting views give exit 2, empty stdout and a usage diagnostic on stderr.
+Failed output writes produce an I/O error.
 
 It walks a **detection-gated escalation** — each stage runs only if it applies and every
 prior stage passed:
@@ -303,6 +327,9 @@ s2 scan --list-rules --json
 
 # Compare built-in GitHub rule IDs in a stable order
 s2 scan --list-rules --json --id-prefix github- --origin builtin --sort-by-id --ids-only --array
+
+# Show at most three rows whose IDs repeat within the gated custom rules
+s2 scan --list-rules --json --origin custom --keyword-gate present --duplicates-only --sort-by-id --limit 3 --ids-only --array
 ```
 
 By default each compact JSON line has three fields and ends with LF.
@@ -328,16 +355,26 @@ Alternatively, combine any of the following options in any order.
 | --- | --- |
 | `--origin builtin` or `--origin custom` | Select matching rules after validating the whole inventory. |
 | `--id-prefix PREFIX` | Keep IDs that start with the nonempty literal prefix. Matching is case-sensitive. |
+| `--keyword-gate present` or `--keyword-gate absent` | Select occurrences with `has_keyword` true or false, respectively. Only these lowercase values are valid. |
+| `--duplicates-only` | Keep every occurrence of each exact, case-sensitive ID that appears at least twice after filtering. |
 | `--sort-by-id` | Sort IDs in ascending case-sensitive order. Preserve the original order for equal IDs. |
+| `--limit N` | Keep the first N rows after filtering and sorting. Zero selects nothing. Oversized selections return all available matches. |
 | `--ids-only` | Keep only `id` on each object. Repeated IDs stay separate. |
 | `--array` | Write one compact array followed by LF. No matches produce `[]`, or zero bytes without this flag. |
 
-s2 validates every rule before filtering, even if no IDs match. With both
-`--id-prefix` and `--origin`, a rule must match both filters. s2 uses the prefix
-exactly as supplied, without trimming whitespace, normalizing Unicode or
-interpreting patterns. Matching duplicates keep their relative order. With no
-matches, the command succeeds with empty JSON Lines output or `[]` followed by
-LF with `--array`.
+s2 validates every rule first, even with `--limit 0`. Origin, prefix and keyword
+filters must all match each occurrence. The prefix is literal, with no trimming,
+Unicode normalization or pattern interpretation. Duplicate detection counts
+the remaining rows across origins. For example, if two rules share an ID
+but only one has a gate, `--keyword-gate present --duplicates-only` drops
+the singleton.
+
+Sorting comes next. A limit counts individual rows and can split a group.
+For example, limiting sorted IDs A, A, B, B to three gives A, A, B.
+Use ASCII decimal digits within the platform's `usize` range. Leading zeros
+are valid. Signs, whitespace, fractions and overflow are usage errors.
+Projection and array framing come last. An empty result succeeds with
+zero bytes or `[]` followed by LF with `--array`.
 
 These views require both `--list-rules` and `--json` and reject `--learn`, `--allow`,
 `--allow-with-context` and `--summary`. Using `--counts` with another view, repeating
@@ -349,7 +386,8 @@ are preserved. Entropy detection is separate. The JSON inventory omits patterns,
 descriptions, keyword text, findings, paths and values. Listing skips scans and
 allowlist changes. Success exits 0 with empty stderr. If s2 cannot read or parse
 the configuration or compile a regex, it exits 1 with empty stdout and writes only
-`s2: config error: cannot list scan rules` to stderr.
+`s2: config error: cannot list scan rules` to stderr. A failed output write
+produces a separate I/O error.
 
 ### Custom Rules
 

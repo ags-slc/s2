@@ -59,6 +59,13 @@ pub fn run(
         let totals =
             serde_json::json!({"healthy": reports.len() - unhealthy, "unhealthy": unhealthy});
         super::write_json([totals], false)?;
+    } else if view.reason_counts {
+        // Serialize Reason keys exactly as in a full report.
+        let mut counts = BTreeMap::new();
+        for report in &reports {
+            *counts.entry(report.reason).or_insert(0usize) += 1;
+        }
+        super::write_json([counts], false)?;
     } else {
         if let Some(status) = view.status {
             reports.retain(|r| r.status == status);
@@ -66,7 +73,16 @@ pub fn run(
         if view.sort_by_file {
             reports.sort_by(|a, b| a.file.cmp(&b.file));
         }
-        if view.brief {
+        if view.files_only {
+            #[derive(Serialize)]
+            struct FileOnly<'a> {
+                file: &'a str,
+            }
+            super::write_json(
+                reports.iter().map(|r| FileOnly { file: &r.file }),
+                view.array,
+            )?;
+        } else if view.brief {
             #[derive(Serialize)]
             struct Brief<'a> {
                 file: &'a str,
@@ -165,7 +181,7 @@ enum StageState {
 /// - `parse_error` — decrypts but content isn't valid `KEY=value`
 /// - `provider_unreachable` — creds/region/endpoint couldn't be reached → transient; do NOT re-key
 /// - `access_denied` — provider reached but IAM denies the path → grant the policy
-#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 #[serde(rename_all = "snake_case")]
 enum Reason {
     Healthy,

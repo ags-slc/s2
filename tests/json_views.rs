@@ -338,3 +338,405 @@ fn rule_id_prefix_miss_still_validates_every_rule() {
             && out.stderr == b"s2: config error: cannot list scan rules\n"
     );
 }
+
+#[test]
+fn rule_keyword_gate_selects_individual_occurrences() {
+    let f = Fixture::rules();
+    let args = [RULES, &["--id-prefix", "aws-", "--keyword-gate"]].concat();
+    let present = f.json(&[args.as_slice(), &["present"]].concat(), 0);
+    assert!(present == [json!({"id":"aws-access-key","origin":"custom","has_keyword":true})]);
+    let absent = f.json(&[args.as_slice(), &["absent", "--sort-by-id"]].concat(), 0);
+    assert!(
+        absent
+            == [
+                json!({"id":"aws-access-key","origin":"builtin","has_keyword":false}),
+                json!({"id":"aws-access-key","origin":"custom","has_keyword":false}),
+            ]
+    );
+}
+
+#[test]
+fn rule_keyword_gate_intersects_before_projection() {
+    let f = Fixture::rules();
+    let view = [
+        "--origin",
+        "custom",
+        "--id-prefix",
+        "aws-",
+        "--keyword-gate",
+        "absent",
+        "--ids-only",
+        "--sort-by-id",
+        "--array",
+    ];
+    assert!(f.json(&[RULES, &view].concat(), 0) == [json!({"id":"aws-access-key"})]);
+
+    let miss = [RULES, &["--keyword-gate", "present", "--id-prefix", "Zé"]].concat();
+    assert!(f.json(&miss, 0).is_empty());
+    assert!(f
+        .json(&[miss.as_slice(), &["--array"]].concat(), 0)
+        .is_empty());
+}
+
+#[test]
+fn rule_keyword_gate_usage() {
+    let f = Fixture::rules();
+    f.usage(&["scan", "--list-rules", "--keyword-gate", "present"]);
+    f.usage(&["scan", "--json", "--keyword-gate", "absent"]);
+    f.usage(&[RULES, &["--keyword-gate"]].concat());
+    for value in ["", "Present", "true", "unknown"] {
+        f.usage(&[RULES, &["--keyword-gate", value]].concat());
+    }
+    for conflict in [
+        &["--counts"][..],
+        &["--summary"],
+        &["--learn", "example"],
+        &["--allow", "example"],
+        &["--allow-with-context", "example"],
+        &["--keyword-gate", "absent"],
+    ] {
+        f.usage(&[RULES, &["--keyword-gate", "present"], conflict].concat());
+    }
+}
+
+#[test]
+fn rule_keyword_gate_validates_excluded_rules() {
+    let f = Fixture::new();
+    f.file(
+        "s2/config.toml",
+        &format!("{CUSTOM}\n[[scan.rules]]\nid='bad'\ndescription='late'\npattern='['\n"),
+    );
+    let out = f.run(&[RULES, &["--keyword-gate", "present", "--array"]].concat());
+    assert!(
+        out.status.code() == Some(1)
+            && out.stdout.is_empty()
+            && out.stderr == b"s2: config error: cannot list scan rules\n"
+    );
+}
+
+#[test]
+fn rule_duplicates_only_keeps_all_occurrences_in_order() {
+    let f = Fixture::new();
+    f.file(
+        "s2/config.toml",
+        &format!(
+            r#"{CUSTOM}
+[[scan.rules]]
+id = 'AWS-access-key'
+description = 'distinct case'
+pattern = 'delta'
+[[scan.rules]]
+id = 'Zéro"1'
+description = 'another match'
+pattern = 'epsilon'
+keyword = 'demo'
+"#
+        ),
+    );
+    let rule = |id: &str, origin: &str, keyword: bool| json!({"id":id,"origin":origin,"has_keyword":keyword});
+    let mut expected = [
+        rule("aws-access-key", "builtin", false),
+        rule("aws-access-key", "custom", true),
+        rule("Zéro\"1", "custom", false),
+        rule("aws-access-key", "custom", false),
+        rule("Zéro\"1", "custom", true),
+    ];
+    let args = [RULES, &["--duplicates-only"]].concat();
+    assert!(f.json(&args, 0) == expected);
+    expected.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    assert!(f.json(&[args.as_slice(), &["--sort-by-id"]].concat(), 0) == expected);
+}
+
+#[test]
+fn rule_duplicates_only_after_filters() {
+    let f = Fixture::rules();
+    let singleton = [RULES, &["--duplicates-only", "--id-prefix", "Zé"]].concat();
+    assert!(f.json(&singleton, 0).is_empty());
+    let args = [RULES, &["--duplicates-only", "--id-prefix", "aws-"]].concat();
+    let view = [
+        "--origin",
+        "custom",
+        "--sort-by-id",
+        "--ids-only",
+        "--array",
+    ];
+    let id = json!({"id":"aws-access-key"});
+    assert!(f.json(&[args.as_slice(), &view].concat(), 0) == [id.clone(), id]);
+
+    // The built-in match is unique once the two custom rows are excluded.
+    let builtin = [args.as_slice(), &["--origin", "builtin"]].concat();
+    assert!(f.json(&builtin, 0).is_empty());
+    assert!(f
+        .json(&[builtin.as_slice(), &["--array"]].concat(), 0)
+        .is_empty());
+}
+
+#[test]
+fn rule_duplicates_only_usage() {
+    let f = Fixture::rules();
+    f.usage(&["scan", "--json", "--duplicates-only"]);
+    f.usage(&["scan", "--list-rules", "--duplicates-only"]);
+    f.usage(&[RULES, &["--duplicates-only=true"]].concat());
+    for conflict in [
+        &["--counts"][..],
+        &["--summary"],
+        &["--learn", "example"],
+        &["--allow", "example"],
+        &["--allow-with-context", "example"],
+        &["--duplicates-only"],
+    ] {
+        f.usage(&[RULES, &["--duplicates-only"], conflict].concat());
+    }
+}
+
+#[test]
+fn rule_duplicates_only_validates_excluded_rules() {
+    let f = Fixture::new();
+    f.file(
+        "s2/config.toml",
+        &format!("{CUSTOM}\n[[scan.rules]]\nid='bad'\ndescription='late'\npattern='['\n"),
+    );
+    let view = [
+        "--duplicates-only",
+        "--origin",
+        "builtin",
+        "--id-prefix",
+        "absent",
+        "--array",
+    ];
+    let out = f.run(&[RULES, &view].concat());
+    assert!(
+        out.status.code() == Some(1)
+            && out.stdout.is_empty()
+            && out.stderr == b"s2: config error: cannot list scan rules\n"
+    );
+}
+
+#[test]
+fn rule_limit_keeps_first_rows_after_stable_sort() {
+    let f = Fixture::rules();
+    let args = ["--origin", "custom", "--limit", "002", "--sort-by-id"];
+    assert!(
+        f.json(&[RULES, &args].concat(), 0)
+            == [
+                json!({"id":"Zéro\"1","origin":"custom","has_keyword":false}),
+                json!({"id":"aws-access-key","origin":"custom","has_keyword":true}),
+            ]
+    );
+}
+
+#[test]
+fn rule_limit_counts_each_matching_occurrence() {
+    let f = Fixture::rules();
+    let args = [
+        "--limit",
+        "2",
+        "--origin",
+        "custom",
+        "--id-prefix",
+        "aws-",
+        "--ids-only",
+        "--array",
+    ];
+    let id = json!({"id":"aws-access-key"});
+    assert!(f.json(&[RULES, &args].concat(), 0) == [id.clone(), id]);
+}
+
+#[test]
+fn rule_limit_zero_and_maximum() {
+    let f = Fixture::rules();
+    assert!(f.json(&[RULES, &["--limit", "0"]].concat(), 0).is_empty());
+    assert!(f
+        .json(&[RULES, &["--limit", "0", "--array"]].concat(), 0)
+        .is_empty());
+    let max = usize::MAX.to_string();
+    assert!(f.json(&[RULES, &["--limit", &max]].concat(), 0) == f.json(RULES, 0));
+}
+
+#[test]
+fn rule_limit_usage() {
+    let f = Fixture::rules();
+    f.usage(&["scan", "--json", "--limit", "1"]);
+    f.usage(&["scan", "--list-rules", "--limit", "1"]);
+    f.usage(&[RULES, &["--limit"]].concat());
+    let overflow = format!("{}0", usize::MAX);
+    for invalid in ["", "-1", "+1", " 1", "1 ", "1.0", "1x", "１", &overflow] {
+        f.usage(&[RULES, &["--limit", invalid]].concat());
+    }
+    for conflict in [
+        &["--counts"][..],
+        &["--summary"],
+        &["--learn", "example"],
+        &["--allow", "example"],
+        &["--allow-with-context", "example"],
+        &["--limit", "2"],
+    ] {
+        f.usage(&[RULES, &["--limit", "1"], conflict].concat());
+    }
+}
+
+#[test]
+fn rule_limit_zero_still_validates_late_rules() {
+    let f = Fixture::new();
+    f.file(
+        "s2/config.toml",
+        &format!("{CUSTOM}\n[[scan.rules]]\nid='bad'\ndescription='late'\npattern='['\n"),
+    );
+    let out = f.run(&[RULES, &["--limit", "0", "--array"]].concat());
+    assert!(
+        out.status.code() == Some(1)
+            && out.stdout.is_empty()
+            && out.stderr == b"s2: config error: cannot list scan rules\n"
+    );
+}
+
+#[test]
+fn health_files_only_keeps_input_order_and_duplicates() {
+    let f = Fixture::health();
+    let files = ["-f", "z.env", "-f", "A.env", "-f", "z.env"];
+    let rows = f.json(&[HEALTH, &["--files-only"], &files].concat(), 0);
+    let path = |file: &str| json!({"file":file});
+    assert!(rows == [path("z.env"), path("A.env"), path("z.env")]);
+}
+
+#[test]
+fn health_files_only_keeps_the_full_verdict() {
+    let f = Fixture::health();
+    let view = [
+        "--files-only",
+        "--status",
+        "ok",
+        "--sort-by-file",
+        "--array",
+    ];
+    let rows = f.json(&[HEALTH, &view, BATCH].concat(), 1);
+    let path = |file: &str| json!({"file":file});
+    assert!(rows == [path("A.env"), path("z.env"), path("z.env")]);
+    assert!(f
+        .json(
+            &[HEALTH, &view, &["--require-encrypted"], BATCH].concat(),
+            1
+        )
+        .is_empty());
+    let failed = ["--files-only", "--status", "fail"];
+    assert!(f.json(&[HEALTH, &failed, BATCH].concat(), 1) == [path("missing")]);
+    assert!(f
+        .json(&[HEALTH, &failed, &["-f", "A.env"]].concat(), 0)
+        .is_empty());
+}
+
+#[test]
+fn health_files_only_usage() {
+    let f = Fixture::health();
+    f.usage(&["health", "--files-only", "-f", "A.env"]);
+    f.usage(&[HEALTH, &["--files-only=true"], BATCH].concat());
+    for conflict in ["--brief", "--counts", "--files-only"] {
+        f.usage(&[HEALTH, &["--files-only", conflict], BATCH].concat());
+    }
+}
+
+#[test]
+fn health_files_only_setup_error() {
+    let out = Fixture::health().run(&[HEALTH, &["--files-only", "-p", "absent"]].concat());
+    assert!(
+        out.status.code() == Some(1)
+            && out.stdout.is_empty()
+            && out.stderr == b"s2: config error: cannot report health\n"
+    );
+}
+
+#[test]
+fn health_reason_counts_only_observed_reasons() {
+    let f = Fixture::health();
+    let args = ["health", "--json", "--reason-counts", "-f", "A.env"];
+    assert!(f.json(&args, 0) == [json!({"healthy":1})]);
+}
+
+#[test]
+fn health_reason_counts_include_repeats_and_failures() {
+    let f = Fixture::health();
+    let view = ["--reason-counts"];
+    assert!(f.json(&[HEALTH, &view, BATCH].concat(), 1) == [json!({"healthy":3,"not_found":1})]);
+    assert!(
+        f.json(
+            &[HEALTH, &view, &["--require-encrypted"], BATCH].concat(),
+            1
+        ) == [json!({"encryption_required":3,"not_found":1})]
+    );
+}
+
+#[test]
+fn health_reason_counts_usage() {
+    let f = Fixture::health();
+    f.usage(&["health", "--reason-counts", "-f", "A.env"]);
+    f.usage(&["health", "--json", "--reason-counts=true", "-f", "A.env"]);
+    for conflict in [
+        &["--reason-counts"][..],
+        &["--counts"],
+        &["--status", "ok"],
+        &["--sort-by-file"],
+        &["--brief"],
+        &["--array"],
+    ] {
+        f.usage(&[HEALTH, &["--reason-counts"], conflict, BATCH].concat());
+    }
+}
+
+#[test]
+fn health_reason_counts_profile_error() {
+    let f = Fixture::health();
+    let out = f.run(&["health", "--json", "--reason-counts", "-p", "absent"]);
+    assert!(
+        out.status.code() == Some(1)
+            && out.stdout.is_empty()
+            && out.stderr == b"s2: config error: cannot report health\n"
+    );
+}
+
+#[test]
+fn inventory_view_pipeline() {
+    let f = Fixture::new();
+    // A is a singleton after keyword filtering. The first row belongs to Z.
+    let mut config = String::new();
+    for (id, gate) in [
+        ("Z", true),
+        ("A", false),
+        ("B", true),
+        ("A", true),
+        ("Z", true),
+        ("B", true),
+    ] {
+        config.push_str(&format!(
+            "[[scan.rules]]\nid='{id}'\ndescription='fixture'\npattern='sample'\n"
+        ));
+        if gate {
+            config.push_str("keyword='sample'\n");
+        }
+    }
+    f.file("s2/config.toml", &config);
+    let options = [
+        "--limit",
+        "3",
+        "--duplicates-only",
+        "--sort-by-id",
+        "--keyword-gate",
+        "present",
+        "--origin",
+        "custom",
+        "--ids-only",
+        "--array",
+    ];
+    let rows = f.json(&[RULES, &options].concat(), 0);
+    assert!(rows == [json!({"id":"B"}), json!({"id":"B"}), json!({"id":"Z"})]);
+}
+
+#[test]
+fn health_exclusive_views() {
+    let f = Fixture::health();
+    for flags in [
+        ["--files-only", "--reason-counts"],
+        ["--reason-counts", "--files-only"],
+    ] {
+        f.usage(&[HEALTH, &flags, BATCH].concat());
+    }
+}

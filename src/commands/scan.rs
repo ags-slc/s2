@@ -992,7 +992,7 @@ pub fn load_scan_config() -> Option<Config> {
 }
 
 pub fn list_rules_json(view: &crate::cli::RuleView) -> Result<(), S2Error> {
-    use crate::cli::RuleOrigin;
+    use crate::cli::{KeywordGate, RuleOrigin};
 
     #[derive(serde::Serialize)]
     struct RuleInfo<'a> {
@@ -1035,8 +1035,22 @@ pub fn list_rules_json(view: &crate::cli::RuleView) -> Result<(), S2Error> {
     if let Some(prefix) = view.id_prefix.as_deref() {
         rows.retain(|r| r.id.starts_with(prefix));
     }
+    if let Some(gate) = view.keyword_gate {
+        let present = gate == KeywordGate::Present;
+        rows.retain(|r| r.has_keyword == present);
+    }
+    if view.duplicates_only {
+        let mut frequencies = HashMap::new();
+        for row in &rows {
+            *frequencies.entry(row.id).or_insert(0usize) += 1;
+        }
+        rows.retain(|row| frequencies[row.id] >= 2);
+    }
     if view.sort_by_id {
         rows.sort_by_key(|r| r.id);
+    }
+    if let Some(limit) = view.limit {
+        rows.truncate(limit);
     }
     if view.ids_only {
         #[derive(serde::Serialize)]
