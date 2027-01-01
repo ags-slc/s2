@@ -35,12 +35,23 @@ pub struct HealthView {
 )]
 pub struct RuleView {
     /// Only builtin and custom totals for the entire inventory
-    #[arg(long, conflicts_with_all = ["origin", "sort_by_id", "ids_only", "array"])]
+    #[arg(long, conflicts_with_all = ["origin", "id_prefix", "sort_by_id", "ids_only", "array"])]
     pub counts: bool,
 
     /// Filter rules by origin after validating the entire inventory
     #[arg(long, value_enum)]
     pub origin: Option<RuleOrigin>,
+
+    /// Select rule IDs by a nonempty, case-sensitive literal prefix.
+    /// Combine with --origin to require both. Keep duplicates. No matches
+    /// produce empty stdout or [] with --array. Conflicts with --counts,
+    /// --summary, --learn, --allow and --allow-with-context.
+    #[arg(
+        long,
+        value_name = "PREFIX",
+        value_parser = clap::builder::NonEmptyStringValueParser::new()
+    )]
+    pub id_prefix: Option<String>,
 
     /// Sort rule IDs in case-sensitive order, preserving ties
     #[arg(long)]
