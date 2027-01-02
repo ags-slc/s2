@@ -7,8 +7,13 @@ use clap_complete::Shell;
 #[group(multiple = true, requires = "json")]
 pub struct HealthView {
     /// Only healthy and unhealthy totals for the full batch (requires --json)
-    #[arg(long, conflicts_with_all = ["status", "sort_by_file", "brief", "array"])]
+    #[arg(long, conflicts_with_all = ["status", "sort_by_file", "brief", "files_only", "array"])]
     pub counts: bool,
+
+    /// Count each observed reason, including healthy and repeated inputs.
+    /// Use alone with --json. Other report options conflict.
+    #[arg(long, conflicts_with_all = ["counts", "status", "sort_by_file", "brief", "files_only", "array"])]
+    pub reason_counts: bool,
 
     /// Filter reports without changing the full batch exit status
     #[arg(long, value_enum)]
@@ -21,6 +26,11 @@ pub struct HealthView {
     /// Keep only file, status and reason
     #[arg(long)]
     pub brief: bool,
+
+    /// Keep only the file field of each selected report. Conflicts with
+    /// --brief and both count options. Hidden failures still affect exit status.
+    #[arg(long, conflicts_with = "brief")]
+    pub files_only: bool,
 
     /// Write one JSON array instead of one object per line
     #[arg(long)]
@@ -35,7 +45,9 @@ pub struct HealthView {
 )]
 pub struct RuleView {
     /// Only builtin and custom totals for the entire inventory
-    #[arg(long, conflicts_with_all = ["origin", "id_prefix", "sort_by_id", "ids_only", "array"])]
+    #[arg(long, conflicts_with_all = [
+        "origin", "id_prefix", "keyword_gate", "duplicates_only", "sort_by_id", "limit", "ids_only", "array"
+    ])]
     pub counts: bool,
 
     /// Filter rules by origin after validating the entire inventory
@@ -43,7 +55,7 @@ pub struct RuleView {
     pub origin: Option<RuleOrigin>,
 
     /// Select rule IDs by a nonempty, case-sensitive literal prefix.
-    /// Combine with --origin to require both. Keep duplicates. No matches
+    /// Combine with --origin and --keyword-gate. No matches
     /// produce empty stdout or [] with --array. Conflicts with --counts,
     /// --summary, --learn, --allow and --allow-with-context.
     #[arg(
@@ -53,9 +65,24 @@ pub struct RuleView {
     )]
     pub id_prefix: Option<String>,
 
+    /// Select rules by has_keyword (present for true, absent for false).
+    /// Apply all filters to each occurrence before checking for duplicates.
+    #[arg(long, value_enum)]
+    pub keyword_gate: Option<KeywordGate>,
+
+    /// Keep all occurrences of exact, case-sensitive IDs that occur at
+    /// least twice after filtering, including matches across origins.
+    #[arg(long)]
+    pub duplicates_only: bool,
+
     /// Sort rule IDs in case-sensitive order, preserving ties
     #[arg(long)]
     pub sort_by_id: bool,
+
+    /// Keep the first N rows after filtering and sorting. Use ASCII decimal
+    /// digits only. Zero selects no rows. A limit can split a duplicate group.
+    #[arg(long, value_name = "N", value_parser = parse_rule_limit)]
+    pub limit: Option<usize>,
 
     /// Keep only the id field, including duplicate IDs
     #[arg(long)]
@@ -71,6 +98,19 @@ pub struct RuleView {
 pub enum RuleOrigin {
     Builtin,
     Custom,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq)]
+pub enum KeywordGate {
+    Present,
+    Absent,
+}
+
+fn parse_rule_limit(value: &str) -> Result<usize, &'static str> {
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("expected one or more ASCII decimal digits");
+    }
+    value.parse().map_err(|_| "rule limit is too large")
 }
 
 #[derive(Parser, Debug)]
@@ -229,7 +269,7 @@ pub enum Command {
         #[arg(long)]
         require_encrypted: bool,
 
-        /// Output a JSON report per file on stdout (one object per line)
+        /// Write JSON to stdout (one report per file by default)
         #[arg(long)]
         json: bool,
 
