@@ -79,7 +79,8 @@ pub struct HealthView {
 pub struct RuleView {
     /// Only builtin and custom totals for the entire inventory
     #[arg(long, conflicts_with_all = [
-        "origin", "id_prefix", "keyword_gate", "duplicates_only", "sort_by_id", "limit", "ids_only", "array"
+        "origin", "id_prefix", "keyword_gate", "duplicates_only", "fail_on_duplicates",
+        "sort_by_id", "limit", "ids_only", "array"
     ])]
     pub counts: bool,
 
@@ -107,6 +108,12 @@ pub struct RuleView {
     /// least twice after filtering, including matches across origins.
     #[arg(long)]
     pub duplicates_only: bool,
+
+    /// Exit 1 if an exact, case-sensitive ID repeats across the filtered rules,
+    /// even with --limit 0. Otherwise exit 0. Requires --list-rules --json.
+    /// Leaves the report unchanged. Conflicts with --counts.
+    #[arg(long)]
+    pub fail_on_duplicates: bool,
 
     /// Sort rule IDs in case-sensitive order, preserving ties
     #[arg(long)]
