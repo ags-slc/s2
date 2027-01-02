@@ -53,6 +53,18 @@ pub struct HealthView {
     )]
     pub unique_files: bool,
 
+    /// Keep the first N rows after filtering, sorting and optional --unique-files.
+    /// Requires --json --files-only. Use ASCII decimal digits only. Zero emits
+    /// no rows. Every input is checked and any failure still gives exit 1.
+    #[arg(
+        long,
+        value_name = "N",
+        value_parser = parse_health_limit,
+        requires = "files_only",
+        conflicts_with_all = ["brief", "counts", "reason_counts"]
+    )]
+    pub limit: Option<usize>,
+
     /// Write one JSON array instead of one object per line
     #[arg(long)]
     pub array: bool,
@@ -128,10 +140,18 @@ pub enum KeywordGate {
 }
 
 fn parse_rule_limit(value: &str) -> Result<usize, &'static str> {
+    parse_limit(value, "rule limit is too large")
+}
+
+fn parse_health_limit(value: &str) -> Result<usize, &'static str> {
+    parse_limit(value, "file limit is too large")
+}
+
+fn parse_limit(value: &str, overflow: &'static str) -> Result<usize, &'static str> {
     if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
         return Err("expected one or more ASCII decimal digits");
     }
-    value.parse().map_err(|_| "rule limit is too large")
+    value.parse().map_err(|_| overflow)
 }
 
 #[derive(Parser, Debug)]

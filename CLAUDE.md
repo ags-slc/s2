@@ -23,6 +23,7 @@ cargo fmt --check                  # format check
 
 ## Key Conventions
 
+- **Health file limit** — `s2 health --json --files-only --limit N` requires both `--json` and `--files-only`. Check every input, then filter by `--status` and `--reason`, apply optional `--sort-by-file` and `--unique-files`, and take the first N rows. Repeats count separately by default. Use ASCII decimal digits that fit `usize`. Even `--limit 0` preserves exit 1 for any failed check.
 - **Health reason filter** — `s2 health --json --files-only --reason not_found` lists missing paths. Require both flags for `--reason CODE`. Match one exact, case-sensitive snake_case reason and any `--status` filter before sorting. Preserve duplicates by default and the full batch exit code even for an empty list.
 - **Unique health files** — `s2 health --json --files-only --unique-files` requires both `--json` and `--files-only`. Check every input, including repeats. After `--reason` and `--status` filtering, keep only the first match for each exact displayed file name in input order or use `--sort-by-file` for sorted output. Preserve case and spelling. Any failure still gives exit 1.
 - **Health views** require `s2 health --json`. Check every input including repeats before filtering. Any failure gives exit 1 even with `--status ok`. Combine `--status ok` or `--status fail` with `--sort-by-file`, optional `--brief` (file, status and reason) or `--files-only` (file alone), and `--array`. The two projections conflict.

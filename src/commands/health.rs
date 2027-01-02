@@ -86,7 +86,8 @@ pub fn run(
             let files = reports
                 .iter()
                 .map(|r| FileOnly { file: &r.file })
-                .filter(|r| !view.unique_files || seen.insert(r.file));
+                .filter(|r| !view.unique_files || seen.insert(r.file))
+                .take(view.limit.unwrap_or(reports.len()));
             super::write_json(files, view.array)?;
         } else if view.brief {
             #[derive(Serialize)]
