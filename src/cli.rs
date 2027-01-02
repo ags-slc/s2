@@ -43,6 +43,16 @@ pub struct HealthView {
     #[arg(long, conflicts_with = "brief")]
     pub files_only: bool,
 
+    /// Show only the first match for each exact displayed file name after
+    /// --status and --reason filtering. Requires --json --files-only.
+    /// Every occurrence is checked and contributes to the exit status.
+    #[arg(
+        long,
+        requires = "files_only",
+        conflicts_with_all = ["brief", "counts", "reason_counts"]
+    )]
+    pub unique_files: bool,
+
     /// Write one JSON array instead of one object per line
     #[arg(long)]
     pub array: bool,
