@@ -89,6 +89,15 @@ It writes one JSON object per line (JSONL) to stdout with the rule `id`, its
 `origin` (`builtin` or `custom`) and `has_keyword` (a boolean).
 Rule IDs are public metadata, so keep secrets out of them.
 
+To check for duplicate IDs in CI without printing any rows, run
+
+```bash
+s2 scan --list-rules --json --fail-on-duplicates --limit 0 --array
+```
+
+The report is `[]` followed by LF. Expect exit 1 if duplicate IDs exist
+and exit 0 otherwise. The limit only hides rows.
+
 ```bash
 s2 scan --list-rules --json
 
@@ -168,7 +177,7 @@ kubectl logs pod | s2 redact -f ~/.secrets
 | `s2 health` | Check files without writing. Add `--require-encrypted` to reject plaintext. The default summary goes to stderr. With `--json`, choose `--counts` or `--reason-counts` alone, or select reports with `--status`, `--sort-by-file`, `--brief` or `--files-only`, and `--array`. Use `--json --files-only --reason not_found` to list missing paths. Use `--json --files-only --unique-files` to list each matching file name once. Use `--json --files-only --limit N` for at most N matching rows. See [Health checks](#health-checks). |
 | `s2 redact` | Pipe filter replacing secret values with `[REDACTED]` |
 | `s2 scan` | Scan files using regex patterns and entropy analysis. Use `s2 scan --json --summary` for just the `active` and `allowed` counts, including zeros. Exit 1 for active findings or 0 otherwise. Setup errors exit 1 with empty stdout. |
-| `s2 scan --list-rules` | List rules without scanning. With `--json`, use `--counts` alone or combine `--id-prefix PREFIX`, `--origin`, `--keyword-gate`, `--duplicates-only`, `--sort-by-id`, `--limit N`, `--ids-only` and `--array`. See [List Rules](#list-rules). |
+| `s2 scan --list-rules` | List rules without scanning. With `--json`, use `--counts` alone or combine `--id-prefix PREFIX`, `--origin`, `--keyword-gate`, `--duplicates-only`, `--sort-by-id`, `--limit N`, `--ids-only` and `--array`. Add `--fail-on-duplicates` to exit 1 if any filtered ID repeats before the limit. See [List Rules](#list-rules). |
 | `s2 completions` | Generate shell completion scripts (bash, zsh, fish, powershell) |
 
 ## Stdin delivery
@@ -406,6 +415,7 @@ Alternatively, combine any of the following options in any order.
 | `--id-prefix PREFIX` | Keep IDs that start with the nonempty literal prefix. Matching is case-sensitive. |
 | `--keyword-gate present` or `--keyword-gate absent` | Select occurrences with `has_keyword` true or false, respectively. Only these lowercase values are valid. |
 | `--duplicates-only` | Keep every occurrence of each exact, case-sensitive ID that appears at least twice after filtering. |
+| `--fail-on-duplicates` | Exit 1 if any exact, case-sensitive ID occurs at least twice after filtering, or exit 0 otherwise. Leave the report unchanged. |
 | `--sort-by-id` | Sort IDs in ascending case-sensitive order. Preserve the original order for equal IDs. |
 | `--limit N` | Keep the first N rows after filtering and sorting. Zero selects nothing. Oversized selections return all available matches. |
 | `--ids-only` | Keep only `id` on each object. Repeated IDs stay separate. |
@@ -416,14 +426,17 @@ filters must all match each occurrence. The prefix is literal, with no trimming,
 Unicode normalization or pattern interpretation. Duplicate detection counts
 the remaining rows across origins. For example, if two rules share an ID
 but only one has a gate, `--keyword-gate present --duplicates-only` drops
-the singleton.
+the singleton. IDs are compared without trimming, case folding or Unicode
+normalization. With `--fail-on-duplicates`, only `--origin`, `--id-prefix` and
+`--keyword-gate` affect the verdict. The output options, including
+`--duplicates-only` and `--limit 0`, cannot hide a duplicate from this check.
 
 Sorting comes next. A limit counts individual rows and can split a group.
 For example, limiting sorted IDs A, A, B, B to three gives A, A, B.
 Use ASCII decimal digits within the platform's `usize` range. Leading zeros
 are valid. Signs, whitespace, fractions and overflow are usage errors.
-Projection and array framing come last. An empty result succeeds with
-zero bytes or `[]` followed by LF with `--array`.
+Projection and array framing come last. An empty report writes zero bytes
+or `[]` followed by LF with `--array`. Either can still give exit 1.
 
 These views require both `--list-rules` and `--json` and reject `--learn`, `--allow`,
 `--allow-with-context` and `--summary`. Using `--counts` with another view, repeating
@@ -433,10 +446,11 @@ stdout and a usage diagnostic.
 By default, built-ins come first, followed by custom rules in configuration order. Duplicate IDs
 are preserved. Entropy detection is separate. The JSON inventory omits patterns,
 descriptions, keyword text, findings, paths and values. Listing skips scans and
-allowlist changes. Success exits 0 with empty stderr. If s2 cannot read or parse
+allowlist changes. Completed reports leave stderr empty and exit 0 unless
+`--fail-on-duplicates` detects a duplicate. If s2 cannot read or parse
 the configuration or compile a regex, it exits 1 with empty stdout and writes only
 `s2: config error: cannot list scan rules` to stderr. A failed output write
-produces a separate I/O error.
+produces a separate I/O error that takes precedence over the duplicate verdict.
 
 ### Custom Rules
 

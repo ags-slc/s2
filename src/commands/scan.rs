@@ -1039,13 +1039,20 @@ pub fn list_rules_json(view: &crate::cli::RuleView) -> Result<(), S2Error> {
         let present = gate == KeywordGate::Present;
         rows.retain(|r| r.has_keyword == present);
     }
-    if view.duplicates_only {
+    // Decide on the full selection before any view can hide a duplicate.
+    let has_duplicates = if view.duplicates_only || view.fail_on_duplicates {
         let mut frequencies = HashMap::new();
         for row in &rows {
             *frequencies.entry(row.id).or_insert(0usize) += 1;
         }
-        rows.retain(|row| frequencies[row.id] >= 2);
-    }
+        frequencies.retain(|_, count| *count >= 2);
+        if view.duplicates_only {
+            rows.retain(|row| frequencies.contains_key(row.id));
+        }
+        !frequencies.is_empty()
+    } else {
+        false
+    };
     if view.sort_by_id {
         rows.sort_by_key(|r| r.id);
     }
@@ -1060,7 +1067,11 @@ pub fn list_rules_json(view: &crate::cli::RuleView) -> Result<(), S2Error> {
         super::write_json(rows.iter().map(|r| Id { id: r.id }), view.array)
     } else {
         super::write_json(&rows, view.array)
+    }?;
+    if view.fail_on_duplicates && has_duplicates {
+        process::exit(1);
     }
+    Ok(())
 }
 
 fn print_rules_summary(rules: &[ScanRule], config: &Config) -> Result<(), S2Error> {

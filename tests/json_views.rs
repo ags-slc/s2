@@ -986,3 +986,118 @@ fn health_limit_omitted_or_maximum_keeps_every_row() {
     let max = usize::MAX.to_string();
     assert!(f.json(&[args.as_slice(), &["--limit", &max]].concat(), 1) == expected);
 }
+
+#[test]
+fn rule_fail_on_duplicates_after_filters_across_origins() {
+    let f = Fixture::rules();
+    let args = [
+        RULES,
+        &["--fail-on-duplicates", "--id-prefix", "aws-", "--ids-only"],
+    ]
+    .concat();
+    let id = json!({"id":"aws-access-key"});
+    let absent = [args.as_slice(), &["--keyword-gate", "absent"]].concat();
+    // One builtin and one custom occurrence remain without a keyword.
+    assert!(f.json(&absent, 1) == [id.clone(), id.clone()]);
+    assert!(f.json(&[absent.as_slice(), &["--origin", "custom"]].concat(), 0) == [id.clone()]);
+    assert!(
+        f.json(
+            &[args.as_slice(), &["--keyword-gate", "present"]].concat(),
+            0
+        ) == [id]
+    );
+    let single = [RULES, &["--fail-on-duplicates", "--id-prefix", "Zé"]].concat();
+    assert!(f.json(&single, 0).len() == 1);
+}
+
+#[test]
+fn rule_fail_on_duplicates_uses_exact_ids() {
+    let f = Fixture::new();
+    let mut config = String::new();
+    for id in ["Café", "café", "Café ", "Cafe\u{301}"] {
+        config.push_str(&format!(
+            "[[scan.rules]]\nid='{id}'\ndescription='fixture'\npattern='sample'\n"
+        ));
+    }
+    f.file("s2/config.toml", &config);
+    let args = [RULES, &["--fail-on-duplicates", "--origin", "custom"]].concat();
+    assert!(f.json(&args, 0).len() == 4);
+    assert!(f
+        .json(&[args.as_slice(), &["--duplicates-only"]].concat(), 0)
+        .is_empty());
+}
+
+#[test]
+fn rule_fail_on_duplicates_checks_hidden_rows() {
+    let f = Fixture::rules();
+    let args = [RULES, &["--fail-on-duplicates", "--limit", "0", "--array"]].concat();
+    // Identical empty previews can have opposite exit codes.
+    assert!(f.json(&args, 1).is_empty());
+    assert!(f
+        .json(&[args.as_slice(), &["--origin", "builtin"]].concat(), 0)
+        .is_empty());
+    let view = [
+        "--fail-on-duplicates",
+        "--origin",
+        "custom",
+        "--sort-by-id",
+        "--limit",
+        "1",
+        "--ids-only",
+    ];
+    assert!(f.json(&[RULES, &view].concat(), 1) == [json!({"id":"Zéro\"1"})]);
+}
+
+#[test]
+fn rule_fail_on_duplicates_preserves_output_and_is_opt_in() {
+    let f = Fixture::rules();
+    for view in [&[][..], &["--duplicates-only", "--ids-only", "--array"]] {
+        let plain = f.run(&[RULES, view].concat());
+        let checked = f.run(&[RULES, view, &["--fail-on-duplicates"]].concat());
+        assert!(plain.status.code() == Some(0) && plain.stderr.is_empty());
+        assert!(checked.status.code() == Some(1) && checked.stderr.is_empty());
+        assert!(!plain.stdout.is_empty() && checked.stdout == plain.stdout);
+    }
+}
+
+#[test]
+fn rule_fail_on_duplicates_usage() {
+    let f = Fixture::rules();
+    f.usage(&["scan", "--json", "--fail-on-duplicates"]);
+    f.usage(&["scan", "--list-rules", "--fail-on-duplicates"]);
+    f.usage(&[RULES, &["--fail-on-duplicates=true"]].concat());
+    f.usage(&[RULES, &["--fail-on-duplicates=false"]].concat());
+    for conflict in [
+        &["--counts"][..],
+        &["--summary"],
+        &["--learn", "example"],
+        &["--allow", "example"],
+        &["--allow-with-context", "example"],
+        &["--fail-on-duplicates"],
+    ] {
+        f.usage(&[RULES, &["--fail-on-duplicates"], conflict].concat());
+    }
+}
+
+#[test]
+fn rule_fail_on_duplicates_validates_the_full_inventory() {
+    let f = Fixture::new();
+    f.file(
+        "s2/config.toml",
+        &format!("{CUSTOM}\n[[scan.rules]]\nid='bad'\ndescription='late'\npattern='['\n"),
+    );
+    let view = [
+        "--fail-on-duplicates",
+        "--id-prefix",
+        "aws-",
+        "--limit",
+        "0",
+        "--array",
+    ];
+    let out = f.run(&[RULES, &view].concat());
+    assert!(
+        out.status.code() == Some(1)
+            && out.stdout.is_empty()
+            && out.stderr == b"s2: config error: cannot list scan rules\n"
+    );
+}
