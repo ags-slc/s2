@@ -19,6 +19,17 @@ pub struct HealthView {
     #[arg(long, value_enum)]
     pub status: Option<crate::commands::health::Status>,
 
+    /// Select files by exact, case-sensitive reason code. Requires --json --files-only.
+    /// Matches must also satisfy --status if given. Hidden failures still cause exit 1.
+    #[arg(
+        long,
+        value_enum,
+        value_name = "CODE",
+        requires = "files_only",
+        conflicts_with_all = ["brief", "counts", "reason_counts"]
+    )]
+    pub reason: Option<crate::commands::health::Reason>,
+
     /// Sort reports by displayed file name after checking all inputs
     #[arg(long)]
     pub sort_by_file: bool,

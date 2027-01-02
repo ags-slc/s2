@@ -740,3 +740,79 @@ fn health_exclusive_views() {
         f.usage(&[HEALTH, &flags, BATCH].concat());
     }
 }
+
+#[test]
+fn health_reason_keeps_matching_repeats_in_order() {
+    let f = Fixture::health();
+    let view = ["--files-only", "--reason", "healthy"];
+    let rows = f.json(&[HEALTH, &view, BATCH].concat(), 1);
+    let path = |file: &str| json!({"file":file});
+    assert!(rows == [path("z.env"), path("A.env"), path("z.env")]);
+}
+
+#[test]
+fn health_reason_distinguishes_failures_before_sorting() {
+    let f = Fixture::health();
+    let view = [
+        "--require-encrypted",
+        "--files-only",
+        "--reason",
+        "encryption_required",
+        "--status",
+        "fail",
+        "--sort-by-file",
+        "--array",
+    ];
+    let path = |file: &str| json!({"file":file});
+    let rows = f.json(&[HEALTH, &view, BATCH].concat(), 1);
+    assert!(rows == [path("A.env"), path("z.env"), path("z.env")]);
+}
+
+#[test]
+fn health_reason_empty_intersection_keeps_failed_exit() {
+    let f = Fixture::health();
+    let view = ["--files-only", "--reason", "not_found"];
+    assert!(f.json(&[HEALTH, &view, BATCH].concat(), 1) == [json!({"file":"missing"})]);
+    let args = [HEALTH, &view, &["--status", "ok"], BATCH].concat();
+    assert!(f.json(&args, 1).is_empty());
+    assert!(f
+        .json(&[args.as_slice(), &["--array"]].concat(), 1)
+        .is_empty());
+}
+
+#[test]
+fn health_reason_usage() {
+    let f = Fixture::health();
+    f.usage(&["health", "--files-only", "--reason", "healthy"]);
+    f.usage(&["health", "--json", "--reason", "healthy"]);
+    let args = ["health", "--json", "--files-only", "--reason"];
+    f.usage(&args);
+    for code in ["", "NOT_FOUND", "not-found", "not_found ", "unknown"] {
+        f.usage(&[&args[..], &[code]].concat());
+    }
+    for conflict in [
+        &["--brief"][..],
+        &["--counts"],
+        &["--reason-counts"],
+        &["--reason", "healthy"],
+    ] {
+        f.usage(&[&args[..], &["healthy"], conflict].concat());
+    }
+}
+
+#[test]
+fn health_reason_successful_batch() {
+    let f = Fixture::health();
+    let args = [
+        "health",
+        "--json",
+        "--files-only",
+        "-f",
+        "A.env",
+        "--reason",
+    ];
+    assert!(f.json(&[&args[..], &["healthy"]].concat(), 0) == [json!({"file":"A.env"})]);
+    assert!(f
+        .json(&[&args[..], &["parse_error"]].concat(), 0)
+        .is_empty());
+}
