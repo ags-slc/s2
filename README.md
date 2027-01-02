@@ -66,6 +66,9 @@ Rule IDs are public metadata, so keep secrets out of them.
 ```bash
 s2 scan --list-rules --json
 
+# Compare just the GitHub rule family across builds
+s2 scan --list-rules --json --id-prefix github-
+
 # Compare custom rule IDs as one sorted array
 s2 scan --list-rules --json --origin custom --sort-by-id --ids-only --array
 s2 scan --list-rules --json --counts
@@ -132,7 +135,7 @@ kubectl logs pod | s2 redact -f ~/.secrets
 | `s2 health` | Check files without writing. Add `--require-encrypted` to reject plaintext. The default summary goes to stderr. With `--json`, use `--counts` alone or combine `--status`, `--sort-by-file`, `--brief` and `--array`. See [Health checks](#health-checks). |
 | `s2 redact` | Pipe filter replacing secret values with `[REDACTED]` |
 | `s2 scan` | Scan files using regex patterns and entropy analysis. Use `s2 scan --json --summary` for just the `active` and `allowed` counts, including zeros. Exit 1 for active findings or 0 otherwise. Setup errors exit 1 with empty stdout. |
-| `s2 scan --list-rules` | List rules without scanning. With `--json`, use `--counts` alone or combine `--origin`, `--sort-by-id`, `--ids-only` and `--array`. See [List Rules](#list-rules). |
+| `s2 scan --list-rules` | List rules without scanning. With `--json`, use `--counts` alone or combine `--id-prefix PREFIX`, `--origin`, `--sort-by-id`, `--ids-only` and `--array`. See [List Rules](#list-rules). |
 | `s2 completions` | Generate shell completion scripts (bash, zsh, fish, powershell) |
 
 ## Stdin delivery
@@ -297,6 +300,9 @@ s2 scan --list-rules
 
 # Machine-readable inventory
 s2 scan --list-rules --json
+
+# Compare built-in GitHub rule IDs in a stable order
+s2 scan --list-rules --json --id-prefix github- --origin builtin --sort-by-id --ids-only --array
 ```
 
 By default each compact JSON line has three fields and ends with LF.
@@ -321,9 +327,17 @@ Alternatively, combine any of the following options in any order.
 | Option | Result |
 | --- | --- |
 | `--origin builtin` or `--origin custom` | Select matching rules after validating the whole inventory. |
+| `--id-prefix PREFIX` | Keep IDs that start with the nonempty literal prefix. Matching is case-sensitive. |
 | `--sort-by-id` | Sort IDs in ascending case-sensitive order. Preserve the original order for equal IDs. |
 | `--ids-only` | Keep only `id` on each object. Repeated IDs stay separate. |
 | `--array` | Write one compact array followed by LF. No matches produce `[]`, or zero bytes without this flag. |
+
+s2 validates every rule before filtering, even if no IDs match. With both
+`--id-prefix` and `--origin`, a rule must match both filters. s2 uses the prefix
+exactly as supplied, without trimming whitespace, normalizing Unicode or
+interpreting patterns. Matching duplicates keep their relative order. With no
+matches, the command succeeds with empty JSON Lines output or `[]` followed by
+LF with `--array`.
 
 These views require both `--list-rules` and `--json` and reject `--learn`, `--allow`,
 `--allow-with-context` and `--summary`. Using `--counts` with another view, repeating

@@ -1032,6 +1032,9 @@ pub fn list_rules_json(view: &crate::cli::RuleView) -> Result<(), S2Error> {
     if let Some(origin) = view.origin {
         rows.retain(|r| r.origin == origin);
     }
+    if let Some(prefix) = view.id_prefix.as_deref() {
+        rows.retain(|r| r.id.starts_with(prefix));
+    }
     if view.sort_by_id {
         rows.sort_by_key(|r| r.id);
     }

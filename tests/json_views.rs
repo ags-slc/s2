@@ -263,3 +263,78 @@ fn rule_combinations() {
             && out.stderr == b"s2: config error: cannot list scan rules\n"
     );
 }
+
+#[test]
+fn rule_id_prefix_preserves_duplicates() {
+    let f = Fixture::rules();
+    let args = [RULES, &["--id-prefix", "aws-"]].concat();
+    let rule = |origin: &str, keyword: bool| json!({"id":"aws-access-key","origin":origin,"has_keyword":keyword});
+    assert!(
+        f.json(&args, 0)
+            == [
+                rule("builtin", false),
+                rule("custom", true),
+                rule("custom", false)
+            ]
+    );
+    let view = [
+        "--origin",
+        "custom",
+        "--sort-by-id",
+        "--ids-only",
+        "--array",
+    ];
+    let id = json!({"id":"aws-access-key"});
+    assert!(f.json(&[args.as_slice(), &view].concat(), 0) == [id.clone(), id]);
+}
+
+#[test]
+fn rule_id_prefix_is_literal() {
+    let f = Fixture::rules();
+    assert!(
+        f.json(&[RULES, &["--id-prefix", "Zé", "--ids-only"]].concat(), 0)
+            == [json!({"id":"Zéro\"1"})]
+    );
+    for prefix in ["AWS-", "aws.*", " aws-", "access-", "Ze\u{301}"] {
+        assert!(f
+            .json(&[RULES, &["--id-prefix", prefix]].concat(), 0)
+            .is_empty());
+    }
+    assert!(f
+        .json(&[RULES, &["--id-prefix", "AWS-", "--array"]].concat(), 0)
+        .is_empty());
+}
+
+#[test]
+fn rule_id_prefix_usage() {
+    let f = Fixture::rules();
+    f.usage(&["scan", "--json", "--id-prefix", "aws-"]);
+    f.usage(&["scan", "--list-rules", "--id-prefix", "aws-"]);
+    f.usage(&[RULES, &["--id-prefix"]].concat());
+    f.usage(&[RULES, &["--id-prefix", ""]].concat());
+    for conflict in [
+        &["--counts"][..],
+        &["--summary"],
+        &["--learn", "example"],
+        &["--allow", "example"],
+        &["--allow-with-context", "example"],
+        &["--id-prefix", "aws-"],
+    ] {
+        f.usage(&[RULES, &["--id-prefix", "aws-"], conflict].concat());
+    }
+}
+
+#[test]
+fn rule_id_prefix_miss_still_validates_every_rule() {
+    let f = Fixture::new();
+    f.file(
+        "s2/config.toml",
+        &format!("{CUSTOM}\n[[scan.rules]]\nid='bad'\ndescription='late'\npattern='['\n"),
+    );
+    let out = f.run(&[RULES, &["--id-prefix", "absent", "--array"]].concat());
+    assert!(
+        out.status.code() == Some(1)
+            && out.stdout.is_empty()
+            && out.stderr == b"s2: config error: cannot list scan rules\n"
+    );
+}
